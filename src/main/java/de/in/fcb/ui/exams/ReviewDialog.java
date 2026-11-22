@@ -4,8 +4,11 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
+import com.vaadin.flow.component.Component;
 import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.button.ButtonVariant;
 import com.vaadin.flow.component.dialog.Dialog;
@@ -19,13 +22,20 @@ import com.vaadin.flow.component.orderedlayout.FlexComponent.Alignment;
 import com.vaadin.flow.component.orderedlayout.FlexComponent.JustifyContentMode;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
+import com.vaadin.flow.component.radiobutton.RadioButtonGroup;
 import com.vaadin.flow.component.splitlayout.SplitLayout;
+import com.vaadin.flow.component.tabs.Tab;
+import com.vaadin.flow.component.tabs.TabSheet;
 import com.vaadin.flow.component.textfield.BigDecimalField;
 import com.vaadin.flow.component.textfield.TextArea;
 import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.theme.lumo.LumoUtility;
 
 import de.in.fcb.exams.AssignmentService;
+import de.in.fcb.exams.RubricCriterion;
+import de.in.fcb.exams.RubricDefinition;
+import de.in.fcb.exams.RubricJsonCodec;
+import de.in.fcb.exams.RubricRating;
 import de.in.fcb.exams.ScanStorageService;
 import de.in.fcb.exams.Student;
 import de.in.fcb.exams.StudentWork;
@@ -50,15 +60,22 @@ public class ReviewDialog extends Dialog {
     private final Span zoomLabel = new Span("100%");
     private final Image scanImage = new Image();
     private final Span noScanLabel = new Span();
+    private final TabSheet leftTabSheet = new TabSheet();
+    private Tab transcriptionTab;
+    private Tab scanTab;
+    private VerticalLayout scanPane;
 
     private final Span statusBadge = new Span();
     private final Span totalScoreBadge = new Span();
     private final Span tokenInfo = new Span();
     private final TextArea recognizedTextArea = new TextArea();
     private final VerticalLayout taskCardsContainer = new VerticalLayout();
+    private final VerticalLayout rubricContainer = new VerticalLayout();
     private final TextArea overallFeedbackArea = new TextArea();
 
     private final List<TaskEditorRow> taskEditorRows = new ArrayList<>();
+    private final List<RubricEditorRow> rubricEditorRows = new ArrayList<>();
+    private RubricDefinition currentRubric;
     private StudentWork currentWork;
     private List<StudentWorkPage> pages = List.of();
     private int pageIndex;
@@ -74,10 +91,7 @@ public class ReviewDialog extends Dialog {
         setCloseOnEsc(true);
         setCloseOnOutsideClick(false);
 
-        VerticalLayout leftPane = createScanViewerPane();
-        VerticalLayout rightPane = createEvaluationFormPane();
-
-        SplitLayout split = new SplitLayout(leftPane, rightPane);
+        SplitLayout split = new SplitLayout(createLeftTabbedPane(), createEvaluationFormPane());
         split.setSizeFull();
         split.setSplitterPosition(46);
 
@@ -97,7 +111,17 @@ public class ReviewDialog extends Dialog {
             Student student,
             List<TestTask> definedTasks,
             Runnable onSaved) {
+        openForReview(work, student, definedTasks, null, onSaved);
+    }
+
+    public void openForReview(
+            StudentWork work,
+            Student student,
+            List<TestTask> definedTasks,
+            RubricDefinition rubric,
+            Runnable onSaved) {
         this.currentWork = work;
+        this.currentRubric = rubric;
         this.onSaved = onSaved;
         this.pageIndex = 0;
         this.zoomPercent = 100;
@@ -106,6 +130,7 @@ public class ReviewDialog extends Dialog {
                 student != null ? student.formatTeacherLabel() : work.getStudentId()));
 
         pages = assignmentService.findPages(work.getId());
+        updateLeftTabs(!pages.isEmpty());
         showPage(0);
 
         statusBadge.setText(getTranslation("exams.status." + work.getStatus().name()));
@@ -117,8 +142,50 @@ public class ReviewDialog extends Dialog {
         overallFeedbackArea.setValue(work.getOverallFeedback() != null ? work.getOverallFeedback() : "");
 
         populateTaskRows(work, definedTasks);
+        populateRubricRows(work, rubric);
         updateTotalScore();
         open();
+    }
+
+    private TabSheet createLeftTabbedPane() {
+        leftTabSheet.setSizeFull();
+
+        recognizedTextArea.setSizeFull();
+        recognizedTextArea.getStyle().set("min-height", "0");
+
+        Button expandTranscriptionBtn = createExpandButton(
+                recognizedTextArea, getTranslation("exams.review.field.recognized-text"));
+        HorizontalLayout transcriptionToolbar = new HorizontalLayout(expandTranscriptionBtn);
+        transcriptionToolbar.setWidthFull();
+        transcriptionToolbar.setJustifyContentMode(JustifyContentMode.END);
+        transcriptionToolbar.setPadding(false);
+
+        VerticalLayout transcriptionPane = new VerticalLayout(transcriptionToolbar, recognizedTextArea);
+        transcriptionPane.setSizeFull();
+        transcriptionPane.setPadding(true);
+        transcriptionPane.setSpacing(false);
+        transcriptionPane.expand(recognizedTextArea);
+
+        scanPane = createScanViewerPane();
+        transcriptionTab = leftTabSheet.add(getTranslation("exams.review.tab.transcription"), transcriptionPane);
+        scanTab = leftTabSheet.add(getTranslation("exams.review.tab.scan"), scanPane);
+        return leftTabSheet;
+    }
+
+    private void updateLeftTabs(boolean hasScanPages) {
+        recognizedTextArea.setReadOnly(!hasScanPages);
+        if (hasScanPages) {
+            if (scanTab == null) {
+                scanTab = leftTabSheet.add(getTranslation("exams.review.tab.scan"), scanPane);
+            }
+            leftTabSheet.setSelectedTab(scanTab);
+        } else {
+            if (scanTab != null) {
+                leftTabSheet.remove(scanTab);
+                scanTab = null;
+            }
+            leftTabSheet.setSelectedTab(transcriptionTab);
+        }
     }
 
     private VerticalLayout createScanViewerPane() {
@@ -162,20 +229,21 @@ public class ReviewDialog extends Dialog {
         metaBar.setJustifyContentMode(JustifyContentMode.START);
         metaBar.getStyle().set("flex-wrap", "wrap");
 
-        recognizedTextArea.setLabel(getTranslation("exams.review.field.recognized-text"));
-        recognizedTextArea.setWidthFull();
-        recognizedTextArea.setMinHeight("130px");
-
         taskCardsContainer.setWidthFull();
         taskCardsContainer.setPadding(false);
         taskCardsContainer.setSpacing(true);
 
-        overallFeedbackArea.setLabel(getTranslation("exams.review.field.overall-feedback"));
-        overallFeedbackArea.setWidthFull();
-        overallFeedbackArea.setMinHeight("100px");
+        rubricContainer.setWidthFull();
+        rubricContainer.setPadding(false);
+        rubricContainer.setSpacing(true);
+        rubricContainer.setVisible(false);
+
+        overallFeedbackArea.setMinHeight("110px");
+        Component overallFeedbackBox = wrapExpandableTextArea(
+                overallFeedbackArea, getTranslation("exams.review.field.overall-feedback"));
 
         VerticalLayout scrollable = new VerticalLayout(
-                metaBar, recognizedTextArea, taskCardsContainer, overallFeedbackArea);
+                metaBar, taskCardsContainer, rubricContainer, overallFeedbackBox);
         scrollable.setWidthFull();
         scrollable.setPadding(true);
         scrollable.setSpacing(true);
@@ -271,17 +339,153 @@ public class ReviewDialog extends Dialog {
                         ? StudentWorkStatus.AI_GRADED
                         : currentWork.getStatus());
 
+        List<RubricRating> ratings = currentRubric != null
+                ? rubricEditorRows.stream().map(RubricEditorRow::toRating).toList()
+                : null;
+
         assignmentService.updateReview(
                 currentWork.getId(),
                 recognizedTextArea.getValue(),
                 overallFeedbackArea.getValue(),
                 evaluations,
+                ratings,
                 effectiveStatus);
         close();
         if (onSaved != null) {
             onSaved.run();
         }
         Notification.show(getTranslation("admin.notification.saved"), 3000, Notification.Position.MIDDLE);
+    }
+
+    private void populateRubricRows(StudentWork work, RubricDefinition rubric) {
+        rubricContainer.removeAll();
+        rubricEditorRows.clear();
+        if (rubric == null || rubric.criteria() == null || rubric.criteria().isEmpty()) {
+            rubricContainer.setVisible(false);
+            return;
+        }
+        rubricContainer.setVisible(true);
+
+        H4 heading = new H4(getTranslation("exams.review.rubric.title")
+                + (rubric.title() != null && !rubric.title().isBlank() ? ": " + rubric.title() : ""));
+        heading.addClassNames(LumoUtility.Margin.NONE, LumoUtility.FontSize.MEDIUM);
+        Span scaleHint = new Span("1 = " + rubric.scaleLeftLabel() + "  …  "
+                + rubric.effectiveScaleSteps() + " = " + rubric.scaleRightLabel());
+        scaleHint.addClassNames(LumoUtility.FontSize.XSMALL, LumoUtility.TextColor.SECONDARY);
+        rubricContainer.add(heading, scaleHint);
+
+        Map<String, RubricRating> existingByCode = new LinkedHashMap<>();
+        for (RubricRating rating : RubricJsonCodec.parseRatings(work.getRubricRatingsJson())) {
+            existingByCode.put(rating.code(), rating);
+        }
+
+        int steps = rubric.effectiveScaleSteps();
+        List<Integer> stepOptions = new ArrayList<>(steps);
+        for (int s = 1; s <= steps; s++) {
+            stepOptions.add(s);
+        }
+
+        for (RubricCriterion criterion : rubric.criteria()) {
+            RubricEditorRow row = new RubricEditorRow(
+                    criterion, existingByCode.get(criterion.code()), stepOptions);
+            rubricEditorRows.add(row);
+            rubricContainer.add(row.card);
+        }
+    }
+
+    private Component wrapExpandableTextArea(TextArea area, String label) {
+        area.setWidthFull();
+        area.getStyle().set("resize", "vertical");
+
+        Span title = new Span(label);
+        title.addClassNames(LumoUtility.FontSize.XSMALL, LumoUtility.TextColor.SECONDARY, LumoUtility.FontWeight.MEDIUM);
+        Button expandBtn = createExpandButton(area, label);
+
+        HorizontalLayout header = new HorizontalLayout(title, expandBtn);
+        header.setWidthFull();
+        header.setDefaultVerticalComponentAlignment(Alignment.CENTER);
+        header.expand(title);
+
+        VerticalLayout wrapper = new VerticalLayout(header, area);
+        wrapper.setWidthFull();
+        wrapper.setPadding(false);
+        wrapper.setSpacing(false);
+        return wrapper;
+    }
+
+    private Button createExpandButton(TextArea targetArea, String title) {
+        Button button = new Button(VaadinIcon.EXPAND_SQUARE.create());
+        String tooltip = getTranslation("exams.review.button.expand");
+        button.setTooltipText(tooltip);
+        button.setAriaLabel(tooltip);
+        button.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_TERTIARY_INLINE);
+        button.addClickListener(e -> openMaximizedTextDialog(targetArea, title));
+        return button;
+    }
+
+    private void openMaximizedTextDialog(TextArea targetArea, String title) {
+        boolean readOnly = targetArea.isReadOnly();
+        Dialog zoomDialog = new Dialog();
+        zoomDialog.setHeaderTitle(title);
+        zoomDialog.setWidth("86vw");
+        zoomDialog.setHeight("82vh");
+        zoomDialog.setCloseOnEsc(true);
+
+        TextArea editor = new TextArea();
+        editor.setSizeFull();
+        editor.setReadOnly(readOnly);
+        editor.setValue(targetArea.getValue() != null ? targetArea.getValue() : "");
+
+        zoomDialog.add(editor);
+        if (readOnly) {
+            Button closeBtn = new Button(getTranslation("ui.dialog.close"), e -> zoomDialog.close());
+            closeBtn.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+            zoomDialog.getFooter().add(closeBtn);
+        } else {
+            Button cancelBtn = new Button(getTranslation("admin.button.cancel"), e -> zoomDialog.close());
+            Button applyBtn = new Button(getTranslation("exams.review.button.apply"), VaadinIcon.CHECK.create(), e -> {
+                targetArea.setValue(editor.getValue());
+                zoomDialog.close();
+            });
+            applyBtn.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+            zoomDialog.getFooter().add(cancelBtn, applyBtn);
+        }
+        zoomDialog.open();
+    }
+
+    private class RubricEditorRow {
+        private final String code;
+        private final String existingComment;
+        private final RadioButtonGroup<Integer> scaleGroup = new RadioButtonGroup<>();
+        private final VerticalLayout card = new VerticalLayout();
+
+        RubricEditorRow(RubricCriterion criterion, RubricRating existing, List<Integer> stepOptions) {
+            this.code = criterion.code();
+            this.existingComment = existing != null ? existing.comment() : "";
+
+            card.setWidthFull();
+            card.setPadding(true);
+            card.setSpacing(false);
+            card.addClassNames(
+                    LumoUtility.Background.CONTRAST_5,
+                    LumoUtility.BorderRadius.SMALL,
+                    LumoUtility.Padding.SMALL);
+
+            Span label = new Span(criterion.code() + "  " + criterion.label());
+            label.addClassNames(LumoUtility.FontSize.SMALL);
+
+            scaleGroup.setItems(stepOptions);
+            if (existing != null && stepOptions.contains(existing.rating())) {
+                scaleGroup.setValue(existing.rating());
+            }
+
+            card.add(label, scaleGroup);
+        }
+
+        RubricRating toRating() {
+            int val = scaleGroup.getValue() != null ? scaleGroup.getValue() : 0;
+            return new RubricRating(code, val, existingComment);
+        }
     }
 
     private class TaskEditorRow {
@@ -321,19 +525,21 @@ public class ReviewDialog extends Dialog {
             top.setDefaultVerticalComponentAlignment(Alignment.CENTER);
             top.expand(title);
 
-            answerArea.setLabel(getTranslation("exams.review.field.answer"));
             answerArea.setValue(eval.recognizedAnswer() != null ? eval.recognizedAnswer() : "");
-            answerArea.setWidthFull();
+            answerArea.setMinHeight("75px");
 
-            feedbackArea.setLabel(getTranslation("exams.review.field.task-feedback"));
             feedbackArea.setValue(eval.feedback() != null ? eval.feedback() : "");
-            feedbackArea.setWidthFull();
+            feedbackArea.setMinHeight("95px");
 
             annotationsField.setLabel(getTranslation("exams.review.field.annotations"));
             annotationsField.setValue(eval.errorAnnotations() != null ? eval.errorAnnotations() : "");
             annotationsField.setWidthFull();
 
-            card.add(top, answerArea, feedbackArea, annotationsField);
+            card.add(
+                    top,
+                    wrapExpandableTextArea(answerArea, getTranslation("exams.review.field.answer")),
+                    wrapExpandableTextArea(feedbackArea, getTranslation("exams.review.field.task-feedback")),
+                    annotationsField);
         }
 
         TaskEvaluation toEvaluation() {
