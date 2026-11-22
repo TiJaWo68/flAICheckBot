@@ -21,6 +21,9 @@ import org.springframework.stereotype.Service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import de.in.fcb.exams.RubricCriterion;
+import de.in.fcb.exams.RubricDefinition;
+import de.in.fcb.exams.RubricRating;
 import de.in.fcb.exams.TaskEvaluation;
 import de.in.fcb.exams.TestDefinition;
 import de.in.fcb.exams.TestTask;
@@ -118,15 +121,7 @@ public class AiClient {
         String userPrompt = "Target foreign language: " + (language == null ? "EN" : language)
                 + "\n\nExam document text:\n" + documentText;
 
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("model", config.normalizedModel());
-        payload.put("temperature", 0.1);
-        payload.put("response_format", Map.of("type", "json_object"));
-        payload.put("messages", List.of(
-                Map.of("role", "system", "content", systemPrompt),
-                Map.of("role", "user", "content", userPrompt)));
-
-        String rawResponse = sendChatCompletion(config, payload);
+        String rawResponse = sendChatCompletion(config, buildTextPayloadMap(config, systemPrompt, userPrompt, 0.1));
         try {
             return parseExtractedTasksResponse(rawResponse);
         } catch (IOException exception) {
@@ -135,13 +130,71 @@ public class AiClient {
     }
 
     /**
+     * Grades a digital text submission (e.g. an imported {@code .docx} term
+     * paper / Facharbeit) directly without an OCR step, using only the
+     * pseudonymized {@code studentExternalId}.
+     */
+    public GradingResult gradeStudentWorkText(
+            AiConfig config,
+            TestDefinition test,
+            List<TestTask> tasks,
+            String studentExternalId,
+            String submissionText) {
+        return gradeStudentWorkText(config, test, tasks, null, studentExternalId, submissionText);
+    }
+
+    /**
+     * Grades a digital text submission (e.g. an imported {@code .docx} term
+     * paper / Facharbeit) directly without an OCR step, optionally filling out
+     * a structured {@link RubricDefinition}.
+     */
+    public GradingResult gradeStudentWorkText(
+            AiConfig config,
+            TestDefinition test,
+            List<TestTask> tasks,
+            RubricDefinition rubric,
+            String studentExternalId,
+            String submissionText) {
+        requireConfigured(config);
+        if (test == null) {
+            throw new IllegalArgumentException("Test definition is required");
+        }
+        if (tasks == null || tasks.isEmpty()) {
+            throw new IllegalArgumentException("At least one test task is required for grading");
+        }
+        if (submissionText == null || submissionText.isBlank()) {
+            throw new IllegalArgumentException("Submission text must not be blank");
+        }
+
+        try {
+            String requestJson = buildTextGradingRequestJson(
+                    config, test, tasks, rubric, studentExternalId, submissionText);
+            String rawResponse = sendChatCompletionJson(config, requestJson);
+            return parseGradingResponse(rawResponse, tasks, config.normalizedModel());
+        } catch (IOException exception) {
+            throw new IllegalStateException("Failed to process AI grading response: " + exception.getMessage(), exception);
+        }
+    }
+
+    public GradingResult gradeStudentWork(
+            AiConfig config,
+            TestDefinition test,
+            List<TestTask> tasks,
+            String studentExternalId,
+            List<byte[]> pagePngBytes) {
+        return gradeStudentWork(config, test, tasks, null, studentExternalId, pagePngBytes);
+    }
+
+    /**
      * Performs multimodal handwriting transcription and task-by-task grading on
-     * scanned student pages using only the pseudonymized {@code studentExternalId}.
+     * scanned student pages (plus optional rubric rating) using only the
+     * pseudonymized {@code studentExternalId}.
      */
     public GradingResult gradeStudentWork(
             AiConfig config,
             TestDefinition test,
             List<TestTask> tasks,
+            RubricDefinition rubric,
             String studentExternalId,
             List<byte[]> pagePngBytes) {
         requireConfigured(config);
@@ -156,11 +209,50 @@ public class AiClient {
         }
 
         try {
-            String requestJson = buildGradingRequestJson(config, test, tasks, studentExternalId, pagePngBytes);
+            String requestJson = buildGradingRequestJson(
+                    config, test, tasks, rubric, studentExternalId, pagePngBytes);
             String rawResponse = sendChatCompletionJson(config, requestJson);
             return parseGradingResponse(rawResponse, tasks, config.normalizedModel());
         } catch (IOException exception) {
             throw new IllegalStateException("Failed to process AI grading response: " + exception.getMessage(), exception);
+        }
+    }
+
+    /**
+     * Extracts a structured written-paper evaluation rubric from raw document
+     * text (for example from an uploaded {@code .pdf} rubric sheet).
+     */
+    public RubricDefinition extractRubricFromText(AiConfig config, String documentText) {
+        requireConfigured(config);
+        if (documentText == null || documentText.isBlank()) {
+            throw new IllegalArgumentException("Document text must not be blank");
+        }
+
+        String systemPrompt = """
+                Extract the evaluation rubric / grading criteria matrix for the WRITTEN paper (schriftliche Ausarbeitung / Facharbeit) from the supplied document text.
+                IMPORTANT: Ignore any timeline/checklist tables and ignore any oral presentation / Kolloquium tables.
+                Return ONLY valid JSON matching this schema:
+                {
+                  "title": "Bewertungskriterien der schriftlichen Ausarbeitung",
+                  "scaleSteps": 6,
+                  "scaleLeftLabel": "Trifft über die Maßen zu",
+                  "scaleRightLabel": "Trifft gar nicht zu",
+                  "footerNote": "Optional note such as weighting rule or empty string",
+                  "criteria": [
+                    {
+                      "code": "1.1",
+                      "category": "Inhalt",
+                      "label": "Full criterion description"
+                    }
+                  ]
+                }
+                """;
+        String rawResponse = sendChatCompletion(
+                config, buildTextPayloadMap(config, systemPrompt, "Document text:\n" + documentText, 0.1));
+        try {
+            return parseExtractedRubricResponse(rawResponse);
+        } catch (IOException exception) {
+            throw new IllegalStateException("Failed to parse extracted rubric JSON: " + exception.getMessage(), exception);
         }
     }
 
@@ -218,6 +310,16 @@ public class AiClient {
             List<TestTask> tasks,
             String studentExternalId,
             List<byte[]> pagePngBytes) throws IOException {
+        return buildGradingRequestJson(config, test, tasks, null, studentExternalId, pagePngBytes);
+    }
+
+    String buildGradingRequestJson(
+            AiConfig config,
+            TestDefinition test,
+            List<TestTask> tasks,
+            RubricDefinition rubric,
+            String studentExternalId,
+            List<byte[]> pagePngBytes) throws IOException {
         String systemPrompt = """
                 You are an experienced, fair foreign-language teacher evaluating a handwritten student exam from scanned page images.
                 Read every handwritten answer carefully across all pages, match each answer to its corresponding task, transcribe it 1:1 verbatim, and grade it against the reference solution and grading hints.
@@ -227,6 +329,7 @@ public class AiClient {
                 - If a word is genuinely illegible, do NOT guess or silently correct it — write [unleserlich] at that exact position instead.
                 Give helpful, constructive feedback in German (pointing out grammar, vocabulary, spelling, and content errors in the target foreign language).
                 Never award more than maxPoints or less than 0 for any task.
+                If a Rubric is provided in the prompt, also evaluate every rubric criterion in "rubricRatings" using integer rating 1 (best / left) to scaleSteps (worst / right).
                 Return ONLY valid JSON matching this schema:
                 {
                   "recognizedText": "Complete 1:1 verbatim transcription of the student's work across all pages (preserving all mistakes and [unleserlich] markers)",
@@ -241,10 +344,210 @@ public class AiClient {
                       "feedback": "Task-specific grading explanation in German",
                       "errorAnnotations": "Key grammar/vocabulary/spelling notes or empty string"
                     }
+                  ],
+                  "rubricRatings": [
+                    {
+                      "code": "1.1",
+                      "rating": 2,
+                      "comment": "Brief German justification"
+                    }
                   ]
                 }
                 """;
 
+        List<Map<String, Object>> taskSpecs = buildTaskSpecs(tasks);
+
+        StringBuilder userText = new StringBuilder();
+        userText.append("Exam: ").append(test.getTitle())
+                .append("\nTarget language: ").append(test.getForeignLanguage())
+                .append("\nGrade level: ").append(test.getGradeLevel() != null ? test.getGradeLevel() : "-")
+                .append("\nPseudonymized student ID: ").append(studentExternalId != null ? studentExternalId : "unknown")
+                .append("\nTasks:\n").append(objectMapper.writeValueAsString(taskSpecs));
+        appendRubricPrompt(userText, rubric);
+
+        return buildMultimodalPayload(config, systemPrompt, userText.toString(), pagePngBytes, 0.1);
+    }
+
+    String buildTextGradingRequestJson(
+            AiConfig config,
+            TestDefinition test,
+            List<TestTask> tasks,
+            String studentExternalId,
+            String submissionText) throws IOException {
+        return buildTextGradingRequestJson(config, test, tasks, null, studentExternalId, submissionText);
+    }
+
+    String buildTextGradingRequestJson(
+            AiConfig config,
+            TestDefinition test,
+            List<TestTask> tasks,
+            RubricDefinition rubric,
+            String studentExternalId,
+            String submissionText) throws IOException {
+        String systemPrompt = """
+                You are an experienced, fair teacher evaluating a digitally submitted student paper / Facharbeit.
+                No OCR is required because the full digital text is provided directly.
+                Evaluate the submission carefully against the defined rubric tasks and grading hints.
+                IMPORTANT RULES:
+                - A paper in a foreign-language course (such as EN) may legitimately be written in German and/or cover a self-chosen topic by the student. Always evaluate in the actual language and topic of the submission against the supplied rubric and grading hints.
+                - Page numbers in a table of contents (Inhaltsverzeichnis) can be misleading because layout, large empty gaps, images, or manual page breaks are not visible in plain extracted text. NEVER accept page-count requirements (e.g. "5-7 Seiten Hauptteil") based solely on the table of contents. Always verify length/scope against the actual word and character volume of the body text (excluding cover page, table of contents, bibliography, and appendix; as a rule of thumb, 1 standard page in 12pt / 1.5 line spacing is roughly 300-350 words or ~2,000-2,500 characters).
+                - If a target page/word range is specified and the body text falls WITHIN that range (anywhere from the minimum to the maximum — the lower bound is fully sufficient and no worse than the upper bound), the length requirement is completely fulfilled: do NOT deduct points for length and do NOT mention word count or page length in the feedback at all; focus 100% on content and quality.
+                - ONLY when a target page/word count is specified and the body text falls noticeably BELOW the minimum or noticeably ABOVE the maximum: apply a proportional point deduction corresponding to the deviation (e.g., if ~20-30% of the minimum required body length is missing, reduce the achievable score by roughly 20-30% rather than a token 5% deduction, and lower any related scope/form rubric criterion accordingly) and note this in a SINGLE brief sentence (no multi-sentence length commentary). If no length requirement is defined, do not penalize or comment on length.
+                - Keep "recognizedText" as an empty string "" (the digital text is already stored).
+                - In "recognizedAnswer", quote or summarize the relevant section(s) of the student's paper for each task.
+                - Provide substantive, in-depth, evidence-based feedback in German — NEVER thin or generic summaries. Thoroughly evaluate the research question/thesis, depth of analysis vs. mere description, line of argumentation, factual precision, logical coherence, use of evidence/sources, and critical reflection, referencing concrete chapters, arguments, and gaps from the student's paper. Never award more than maxPoints or less than 0 for any task.
+                - If a Rubric is provided in the prompt, ALSO evaluate EVERY rubric criterion in "rubricRatings" using integer rating 1 (best / left) to scaleSteps (worst / right).
+                Return ONLY valid JSON matching this schema:
+                {
+                  "recognizedText": "",
+                  "overallFeedback": "Substantive, constructive overall evaluation in German (strengths, content/methodological weaknesses, concrete next steps)",
+                  "tasks": [
+                    {
+                      "position": 1,
+                      "taskTitle": "Task title",
+                      "recognizedAnswer": "Relevant excerpt or brief reference from the paper",
+                      "awardedPoints": 7.5,
+                      "maxPoints": 10.0,
+                      "feedback": "Detailed, criterion-referenced content and argumentation analysis in German citing specific strengths and gaps from the paper",
+                      "errorAnnotations": "Concrete language, citation, structure, or factual notes with examples, or empty string"
+                    }
+                  ],
+                  "rubricRatings": [
+                    {
+                      "code": "1.1",
+                      "rating": 2,
+                      "comment": "Brief German justification"
+                    }
+                  ]
+                }
+                """;
+
+        List<Map<String, Object>> taskSpecs = buildTaskSpecs(tasks);
+        StringBuilder userText = new StringBuilder();
+        userText.append("Assessment / Facharbeit: ").append(test.getTitle())
+                .append("\nSubject / course language setting: ").append(test.getForeignLanguage())
+                .append("\nGrade level: ").append(test.getGradeLevel() != null ? test.getGradeLevel() : "-")
+                .append("\nPseudonymized student ID: ").append(studentExternalId != null ? studentExternalId : "unknown")
+                .append("\nRubric / Tasks:\n").append(objectMapper.writeValueAsString(taskSpecs));
+        appendRubricPrompt(userText, rubric);
+        TextMetrics metrics = analyzeTextMetrics(submissionText);
+        userText.append("\nExtracted text metrics (layout/whitespace stripped): ")
+                .append(metrics.totalWords()).append(" words total, ")
+                .append(metrics.totalChars()).append(" characters total");
+        if (metrics.estimatedMainBodyWords() != null) {
+            userText.append("; estimated Hauptteil/main body (excluding cover, TOC, Einleitung, Fazit, bibliography, appendix): ~")
+                    .append(metrics.estimatedMainBodyWords()).append(" words");
+        }
+        userText.append("\n\nStudent submission text:\n").append(submissionText);
+
+        return objectMapper.writeValueAsString(buildTextPayloadMap(config, systemPrompt, userText.toString(), 0.1));
+    }
+
+    record TextMetrics(int totalWords, int totalChars, Integer estimatedMainBodyWords) {}
+
+    TextMetrics analyzeTextMetrics(String text) {
+        if (text == null || text.isBlank()) {
+            return new TextMetrics(0, 0, null);
+        }
+        int totalWords = countWords(text);
+        int totalChars = text.length();
+        String[] lines = text.split("\\R");
+        int introIdx = -1;
+        int mainStartIdx = -1;
+        int mainEndIdx = -1;
+
+        for (int i = 0; i < lines.length; i++) {
+            String trimmed = lines[i].trim();
+            if (trimmed.isEmpty() || isTocLine(trimmed)) {
+                continue;
+            }
+            String normalized = normalizeHeading(trimmed);
+            if (introIdx < 0 && isIntroHeading(normalized)) {
+                introIdx = i;
+                continue;
+            }
+            if (introIdx >= 0 && mainStartIdx < 0 && i > introIdx + 1 && isHeadingCandidate(trimmed)) {
+                mainStartIdx = i;
+            }
+            if (introIdx >= 0 && (isConclusionHeading(normalized) || isBackMatterHeading(normalized))) {
+                mainEndIdx = i;
+                break;
+            }
+        }
+
+        Integer mainBodyWords = null;
+        if (mainStartIdx >= 0 && (mainEndIdx < 0 || mainEndIdx > mainStartIdx)) {
+            int end = mainEndIdx > mainStartIdx ? mainEndIdx : lines.length;
+            StringBuilder body = new StringBuilder();
+            for (int i = mainStartIdx; i < end; i++) {
+                body.append(lines[i]).append('\n');
+            }
+            int words = countWords(body.toString());
+            if (words > 0) {
+                mainBodyWords = words;
+            }
+        }
+        return new TextMetrics(totalWords, totalChars, mainBodyWords);
+    }
+
+    private boolean isTocLine(String trimmed) {
+        return trimmed.matches(".*\\s\\d{1,3}$");
+    }
+
+    private String normalizeHeading(String trimmed) {
+        return trimmed.replaceFirst("^\\d+(?:\\.\\d+)*\\.?\\s*", "")
+                .toLowerCase(Locale.ROOT)
+                .trim();
+    }
+
+    private boolean isIntroHeading(String normalized) {
+        return normalized.equals("einleitung") || normalized.equals("introduction") || normalized.equals("vorwort");
+    }
+
+    private boolean isConclusionHeading(String normalized) {
+        return normalized.equals("fazit") || normalized.equals("schluss")
+                || normalized.equals("schlussfolgerung") || normalized.equals("zusammenfassung")
+                || normalized.equals("conclusion") || normalized.equals("summary");
+    }
+
+    private boolean isBackMatterHeading(String normalized) {
+        return normalized.equals("anhang") || normalized.equals("material") || normalized.equals("materialien")
+                || normalized.equals("literaturverzeichnis") || normalized.equals("quellenverzeichnis")
+                || normalized.equals("bildquellenverzeichnis") || normalized.equals("abbildungsverzeichnis")
+                || normalized.equals("tabellenverzeichnis") || normalized.equals("versicherung")
+                || normalized.equals("selbstständigkeitserklärung") || normalized.equals("selbständigkeitserklärung")
+                || normalized.equals("eigenständigkeitserklärung") || normalized.equals("bibliography")
+                || normalized.equals("references") || normalized.equals("appendix");
+    }
+
+    private boolean isHeadingCandidate(String trimmed) {
+        if (trimmed.length() < 3 || trimmed.length() > 75) {
+            return false;
+        }
+        char last = trimmed.charAt(trimmed.length() - 1);
+        return last != '.' && last != '!' && last != '?' && last != ',' && last != ';' && last != ':';
+    }
+
+    private int countWords(String text) {
+        if (text == null || text.isBlank()) {
+            return 0;
+        }
+        return text.trim().split("\\s+").length;
+    }
+
+    private void appendRubricPrompt(StringBuilder userText, RubricDefinition rubric) throws IOException {
+        if (rubric == null || rubric.criteria() == null || rubric.criteria().isEmpty()) {
+            return;
+        }
+        userText.append("\n\nEvaluation Rubric Sheet (scale 1 = ")
+                .append(rubric.scaleLeftLabel() != null ? rubric.scaleLeftLabel() : "best")
+                .append(" .. ").append(rubric.effectiveScaleSteps()).append(" = ")
+                .append(rubric.scaleRightLabel() != null ? rubric.scaleRightLabel() : "worst")
+                .append("):\n")
+                .append(objectMapper.writeValueAsString(rubric.criteria()));
+    }
+
+    private List<Map<String, Object>> buildTaskSpecs(List<TestTask> tasks) {
         List<Map<String, Object>> taskSpecs = new ArrayList<>();
         for (TestTask task : tasks) {
             Map<String, Object> spec = new LinkedHashMap<>();
@@ -256,14 +559,25 @@ public class AiClient {
             spec.put("maxPoints", task.getMaxPoints());
             taskSpecs.add(spec);
         }
+        return taskSpecs;
+    }
 
-        String userText = "Exam: " + test.getTitle()
-                + "\nTarget language: " + test.getForeignLanguage()
-                + "\nGrade level: " + (test.getGradeLevel() != null ? test.getGradeLevel() : "-")
-                + "\nPseudonymized student ID: " + (studentExternalId != null ? studentExternalId : "unknown")
-                + "\nTasks:\n" + objectMapper.writeValueAsString(taskSpecs);
-
-        return buildMultimodalPayload(config, systemPrompt, userText, pagePngBytes, 0.1);
+    private Map<String, Object> buildTextPayloadMap(
+            AiConfig config,
+            String systemPrompt,
+            String userText,
+            double temperature) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", config.normalizedModel());
+        payload.put("temperature", temperature);
+        if (shouldUseLowReasoningEffort(config)) {
+            payload.put("reasoning_effort", "low");
+        }
+        payload.put("response_format", Map.of("type", "json_object"));
+        payload.put("messages", List.of(
+                Map.of("role", "system", "content", systemPrompt),
+                Map.of("role", "user", "content", userText)));
+        return payload;
     }
 
     private String buildMultimodalPayload(
@@ -365,7 +679,55 @@ public class AiClient {
             }
         }
 
-        return new GradingResult(recognizedText, overallFeedback, evaluations, promptTokens, completionTokens, modelUsed);
+        List<RubricRating> rubricRatings = new ArrayList<>();
+        JsonNode rubricNode = parsed.path("rubricRatings");
+        if (rubricNode.isArray()) {
+            for (JsonNode entry : rubricNode) {
+                String code = entry.path("code").asText("").trim();
+                int rating = Math.max(1, Math.min(10, entry.path("rating").asInt(1)));
+                String comment = entry.path("comment").asText("").trim();
+                if (!code.isEmpty()) {
+                    rubricRatings.add(new RubricRating(code, rating, comment));
+                }
+            }
+        }
+
+        return new GradingResult(
+                recognizedText,
+                overallFeedback,
+                evaluations,
+                promptTokens,
+                completionTokens,
+                modelUsed,
+                List.copyOf(rubricRatings));
+    }
+
+    RubricDefinition parseExtractedRubricResponse(String rawResponse) throws IOException {
+        JsonNode content = extractAssistantJson(rawResponse);
+        String title = content.path("title").asText("Bewertungsbogen").trim();
+        int steps = content.path("scaleSteps").asInt(6);
+        if (steps < 2 || steps > 10) {
+            steps = 6;
+        }
+        String left = content.path("scaleLeftLabel").asText("Trifft über die Maßen zu").trim();
+        String right = content.path("scaleRightLabel").asText("Trifft gar nicht zu").trim();
+        String footer = content.path("footerNote").asText("").trim();
+        List<RubricCriterion> criteria = new ArrayList<>();
+        JsonNode criteriaNode = content.path("criteria");
+        if (criteriaNode.isArray()) {
+            for (JsonNode entry : criteriaNode) {
+                String code = entry.path("code").asText("").trim();
+                String category = entry.path("category").asText("").trim();
+                String label = entry.path("label").asText("").trim();
+                if (!label.isBlank()) {
+                    criteria.add(new RubricCriterion(
+                            code.isEmpty() ? String.valueOf(criteria.size() + 1) : code,
+                            category,
+                            label));
+                }
+            }
+        }
+        return new RubricDefinition(title, steps, left, right, footer, List.copyOf(criteria));
     }
 
     TranscriptionResult parseTranscriptionResponse(String rawResponse, String modelUsed) throws IOException {

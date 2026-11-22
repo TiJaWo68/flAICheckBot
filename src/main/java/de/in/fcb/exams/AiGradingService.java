@@ -71,18 +71,24 @@ public class AiGradingService {
                     .orElseThrow(() -> new IllegalStateException("Student not found"));
 
             List<StudentWorkPage> pages = assignmentService.findPages(studentWorkId);
-            if (pages.isEmpty()) {
-                throw new IllegalStateException("No scan pages uploaded for student " + student.getExternalId());
+            RubricDefinition rubric = RubricJsonCodec.parseRubric(test.getRubricJson());
+            GradingResult result;
+            if (!pages.isEmpty()) {
+                List<byte[]> pageBytes = new ArrayList<>(pages.size());
+                for (StudentWorkPage page : pages) {
+                    pageBytes.add(scanStorageService.readImageBytes(page.getStoragePath()));
+                }
+                // Strictly transmit externalId, never displayAlias
+                result = aiClient.gradeStudentWork(
+                        config, test, tasks, rubric, student.getExternalId(), pageBytes);
+            } else if (assignmentService.hasTextSubmission(work)) {
+                // Digital text submission (.docx/.txt/.md) — skip OCR and grade text directly
+                result = aiClient.gradeStudentWorkText(
+                        config, test, tasks, rubric, student.getExternalId(), work.getRecognizedText());
+            } else {
+                throw new IllegalStateException(
+                        "No scan pages or digital text uploaded for student " + student.getExternalId());
             }
-
-            List<byte[]> pageBytes = new ArrayList<>(pages.size());
-            for (StudentWorkPage page : pages) {
-                pageBytes.add(scanStorageService.readImageBytes(page.getStoragePath()));
-            }
-
-            // Strictly transmit externalId, never displayAlias
-            GradingResult result = aiClient.gradeStudentWork(
-                    config, test, tasks, student.getExternalId(), pageBytes);
             return assignmentService.saveAiGradingResult(studentWorkId, result);
         } catch (Exception exception) {
             LOGGER.warn("AI grading failed for studentWork {}: {}", studentWorkId, exception.getMessage());

@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -37,6 +38,7 @@ import de.in.fcb.exams.Assignment;
 import de.in.fcb.exams.AssignmentExportService;
 import de.in.fcb.exams.AssignmentService;
 import de.in.fcb.exams.BatchGradingRunner;
+import de.in.fcb.exams.RubricJsonCodec;
 import de.in.fcb.exams.ScanStorageService;
 import de.in.fcb.exams.SchoolClass;
 import de.in.fcb.exams.SchoolClassService;
@@ -71,6 +73,8 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
     private final Span kpiSummary = new Span();
     private final ComboBox<StudentWorkStatus> statusFilter = new ComboBox<>();
     private final Button batchGradeButton = new Button();
+    private final Button regradeAllButton = new Button();
+    private final Span missingTasksBanner = new Span();
     private final ProgressBar batchProgressBar = new ProgressBar();
     private final Span batchProgressLabel = new Span();
     private final Grid<StudentWork> workGrid = new Grid<>(StudentWork.class, false);
@@ -106,7 +110,11 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         setPadding(true);
         setSpacing(true);
 
-        add(createHeader(), createActionBar(), createProgressRow(), workGrid);
+        missingTasksBanner.setText(getTranslation("exams.evaluation.warning.no-tasks"));
+        missingTasksBanner.getElement().getThemeList().add("badge error");
+        missingTasksBanner.setVisible(false);
+
+        add(createHeader(), missingTasksBanner, createActionBar(), createProgressRow(), workGrid);
         configureGrid();
         expand(workGrid);
     }
@@ -168,14 +176,20 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         batchGradeButton.setText(getTranslation("exams.evaluation.button.batch-grade"));
         batchGradeButton.setIcon(VaadinIcon.MAGIC.create());
         batchGradeButton.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
-        batchGradeButton.addClickListener(e -> runBatchGrading());
+        batchGradeButton.addClickListener(e -> runBatchGrading(false));
 
-        Anchor pdfAnchor = createExportAnchor("flaicheckbot-bericht.pdf", "application/pdf",
+        regradeAllButton.setText(getTranslation("exams.evaluation.button.regrade-all"));
+        regradeAllButton.setIcon(VaadinIcon.REFRESH.create());
+        regradeAllButton.addThemeVariants(ButtonVariant.LUMO_CONTRAST);
+        regradeAllButton.addClickListener(e -> runBatchGrading(true));
+
+        Anchor pdfAnchor = createExportAnchor("flaicheckbot-bericht", "pdf", "application/pdf",
                 getTranslation("exams.evaluation.button.export-pdf"), VaadinIcon.FILE_TEXT, true);
-        Anchor csvAnchor = createExportAnchor("flaicheckbot-noten.csv", "text/csv; charset=utf-8",
+        Anchor csvAnchor = createExportAnchor("flaicheckbot-noten", "csv", "text/csv; charset=utf-8",
                 getTranslation("exams.evaluation.button.export-csv"), VaadinIcon.TABLE, false);
 
-        HorizontalLayout bar = new HorizontalLayout(statusFilter, batchGradeButton, pdfAnchor, csvAnchor);
+        HorizontalLayout bar = new HorizontalLayout(
+                statusFilter, batchGradeButton, regradeAllButton, pdfAnchor, csvAnchor);
         bar.setWidthFull();
         bar.setDefaultVerticalComponentAlignment(Alignment.CENTER);
         bar.getStyle().set("flex-wrap", "wrap");
@@ -194,13 +208,16 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
     }
 
     private Anchor createExportAnchor(
-            String fileName,
+            String basePrefix,
+            String extension,
             String contentType,
             String label,
             VaadinIcon icon,
             boolean isPdf) {
         DownloadHandler handler = DownloadHandler.fromInputStream(event -> {
             byte[] bytes = generateExportBytes(isPdf);
+            String fileName = AssignmentExportService.buildExportFileName(
+                    basePrefix, assignment, schoolClass, LocalDateTime.now(), extension);
             return new DownloadResponse(new ByteArrayInputStream(bytes), fileName, contentType, bytes.length);
         });
         Anchor anchor = new Anchor(handler, "");
@@ -229,7 +246,7 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
             return student != null && student.getDisplayAlias() != null ? student.getDisplayAlias() : "";
         }).setHeader(getTranslation("exams.students.col.alias")).setAutoWidth(true);
 
-        workGrid.addColumn(w -> assignmentService.countPages(w.getId()))
+        workGrid.addColumn(w -> formatSubmissionColumn(w))
                 .setHeader(getTranslation("exams.evaluation.col.pages"))
                 .setAutoWidth(true);
 
@@ -258,7 +275,12 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         switch (work.getStatus()) {
             case REVIEWED -> badge.getElement().getThemeList().add("success");
             case AI_GRADED -> badge.getElement().getThemeList().add("primary");
-            case ERROR -> badge.getElement().getThemeList().add("error");
+            case ERROR -> {
+                badge.getElement().getThemeList().add("error");
+                if (work.getOverallFeedback() != null && !work.getOverallFeedback().isBlank()) {
+                    badge.getElement().setAttribute("title", work.getOverallFeedback());
+                }
+            }
             default -> badge.getElement().getThemeList().add("contrast");
         }
         return badge;
@@ -275,12 +297,17 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
                 VaadinIcon.MAGIC,
                 getTranslation("exams.evaluation.action.grade-single"),
                 e -> runSingleGrading(work));
-        gradeBtn.setEnabled(assignmentService.countPages(work.getId()) > 0);
+        gradeBtn.setEnabled(assignmentService.hasGradeableContent(work));
 
         Button reviewBtn = GridActionButton.create(
                 VaadinIcon.EDIT,
                 getTranslation("exams.evaluation.action.review"),
-                e -> reviewDialog.openForReview(work, student, definedTasks, this::refresh));
+                e -> reviewDialog.openForReview(
+                        work,
+                        student,
+                        definedTasks,
+                        testDefinition != null ? RubricJsonCodec.parseRubric(testDefinition.getRubricJson()) : null,
+                        this::refresh));
 
         return new HorizontalLayout(scansBtn, gradeBtn, reviewBtn);
     }
@@ -299,12 +326,13 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         }));
     }
 
-    private void runBatchGrading() {
+    private void runBatchGrading(boolean includeAlreadyGraded) {
         if (assignment == null) {
             return;
         }
         UI ui = UI.getCurrent();
         batchGradeButton.setEnabled(false);
+        regradeAllButton.setEnabled(false);
         batchProgressBar.setVisible(true);
         batchProgressBar.setIndeterminate(true);
         batchProgressLabel.setVisible(true);
@@ -312,6 +340,7 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
 
         batchGradingRunner.gradeAssignmentBatchAsync(
                 assignment.getId(),
+                includeAlreadyGraded,
                 progress -> ui.access(() -> {
                     batchProgressBar.setIndeterminate(false);
                     batchProgressBar.setMax(Math.max(1, progress.total()));
@@ -334,7 +363,14 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         if (assignment == null) {
             return;
         }
+        if (testDefinition != null) {
+            this.definedTasks = testService.findTasks(testDefinition.getId());
+        }
+        missingTasksBanner.setVisible(definedTasks.isEmpty());
         allWorks = assignmentService.findWorks(assignment.getId());
+        boolean anyGradeable = allWorks.stream().anyMatch(assignmentService::hasGradeableContent);
+        regradeAllButton.setEnabled(anyGradeable);
+
         long reviewed = allWorks.stream().filter(w -> w.getStatus() == StudentWorkStatus.REVIEWED).count();
         long aiGraded = allWorks.stream().filter(w -> w.getStatus() == StudentWorkStatus.AI_GRADED).count();
         long tokens = allWorks.stream().mapToLong(w -> w.getPromptTokens() + w.getCompletionTokens()).sum();
@@ -351,6 +387,17 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         } else {
             workGrid.setItems(allWorks.stream().filter(w -> w.getStatus() == filter).toList());
         }
+    }
+
+    private String formatSubmissionColumn(StudentWork work) {
+        long pages = assignmentService.countPages(work.getId());
+        if (pages > 0) {
+            return String.valueOf(pages);
+        }
+        if (assignmentService.hasTextSubmission(work)) {
+            return getTranslation("exams.evaluation.submission.text");
+        }
+        return "0";
     }
 
     private static String formatPoints(StudentWork work) {

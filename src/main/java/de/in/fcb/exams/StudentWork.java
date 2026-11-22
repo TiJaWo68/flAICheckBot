@@ -46,6 +46,9 @@ public class StudentWork {
     @Column(name = "overall_feedback", columnDefinition = "text")
     private String overallFeedback;
 
+    @Column(name = "rubric_ratings_json", columnDefinition = "text")
+    private String rubricRatingsJson;
+
     @Column(name = "achieved_points", nullable = false, precision = 6, scale = 2)
     private BigDecimal achievedPoints = BigDecimal.ZERO;
 
@@ -124,6 +127,14 @@ public class StudentWork {
 
     public void setOverallFeedback(String overallFeedback) {
         this.overallFeedback = overallFeedback;
+    }
+
+    public String getRubricRatingsJson() {
+        return rubricRatingsJson;
+    }
+
+    public void setRubricRatingsJson(String rubricRatingsJson) {
+        this.rubricRatingsJson = rubricRatingsJson;
     }
 
     public BigDecimal getAchievedPoints() {

@@ -1,5 +1,6 @@
 package de.in.fcb.exams;
 
+import java.awt.Color;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -8,7 +9,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.text.Normalizer;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -45,6 +49,44 @@ public class AssignmentExportService {
         this.assignmentService = assignmentService;
     }
 
+    private static final DateTimeFormatter EXPORT_TS_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm");
+
+    public static String buildExportFileName(
+            String basePrefix,
+            Assignment assignment,
+            SchoolClass schoolClass,
+            LocalDateTime timestamp,
+            String extension) {
+        StringBuilder name = new StringBuilder(basePrefix);
+        String title = sanitizeFileSegment(assignment != null ? assignment.getTitle() : null);
+        String className = sanitizeFileSegment(schoolClass != null ? schoolClass.getName() : null);
+        if (!title.isEmpty()) {
+            name.append('_').append(title);
+        }
+        if (!className.isEmpty()) {
+            name.append('_').append(className);
+        }
+        if (timestamp != null) {
+            name.append('_').append(timestamp.format(EXPORT_TS_FORMAT));
+        }
+        name.append('.').append(extension);
+        return name.toString();
+    }
+
+    private static String sanitizeFileSegment(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String normalized = Normalizer.normalize(raw.trim(), Normalizer.Form.NFC)
+                .replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss")
+                .replace("Ä", "Ae").replace("Ö", "Oe").replace("Ü", "Ue");
+        String ascii = Normalizer.normalize(normalized, Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "");
+        return ascii.replaceAll("[^A-Za-z0-9._-]+", "-")
+                .replaceAll("-{2,}", "-")
+                .replaceAll("^-|-$", "");
+    }
+
     public byte[] exportPdf(
             Assignment assignment,
             SchoolClass schoolClass,
@@ -55,22 +97,30 @@ public class AssignmentExportService {
                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             FontPair fonts = loadFonts(document);
             PdfCursor cursor = new PdfCursor(document, fonts);
+            RubricDefinition rubric = RubricJsonCodec.parseRubric(test != null ? test.getRubricJson() : null);
 
-            cursor.writeLine("flAICheckBot - Korrekturbericht", true, 16);
-            cursor.y -= 6;
-            cursor.writeLine("Klausur: " + assignment.getTitle(), true, 12);
-            cursor.writeLine("Klasse: " + (schoolClass != null ? schoolClass.getName() : "-")
-                    + "   |   Test: " + (test != null ? test.getTitle() : "-")
-                    + "   |   Datum: " + assignment.getExamDate(), false, 10);
-            cursor.y -= 12;
+            if (works.isEmpty()) {
+                writeAssignmentHeader(cursor, assignment, schoolClass, test);
+            }
 
-            for (StudentWork work : works) {
-                cursor.ensureSpace(90);
-                cursor.drawSeparator();
+            for (int workIndex = 0; workIndex < works.size(); workIndex++) {
+                if (workIndex > 0) {
+                    cursor.startNewPage();
+                }
 
+                StudentWork work = works.get(workIndex);
                 Student student = studentsById.get(work.getStudentId());
                 String label = student != null ? student.formatTeacherLabel() : work.getStudentId().toString();
                 String score = formatScore(work.getAchievedPoints(), work.getMaxPoints());
+
+                if (rubric != null && rubric.criteria() != null && !rubric.criteria().isEmpty()) {
+                    List<RubricRating> ratings = RubricJsonCodec.parseRatings(work.getRubricRatingsJson());
+                    renderRubricSheetPage(cursor, assignment, schoolClass, test, label, score, rubric, ratings);
+                    cursor.startNewPage();
+                }
+
+                writeAssignmentHeader(cursor, assignment, schoolClass, test);
+                cursor.drawSeparator();
                 cursor.writeLine(label + "   [" + work.getStatus() + "]   —   " + score, true, 11);
 
                 if (work.getOverallFeedback() != null && !work.getOverallFeedback().isBlank()) {
@@ -87,12 +137,85 @@ public class AssignmentExportService {
                         cursor.writeWrapped("    " + eval.feedback(), false, 9f);
                     }
                 }
-                cursor.y -= 8;
             }
 
             cursor.close();
             document.save(out);
             return out.toByteArray();
+        }
+    }
+
+    private static void writeAssignmentHeader(
+            PdfCursor cursor,
+            Assignment assignment,
+            SchoolClass schoolClass,
+            TestDefinition test) throws IOException {
+        cursor.writeLine("flAICheckBot - Korrekturbericht", true, 15);
+        cursor.y -= 4;
+        cursor.writeLine("Klausur / Arbeit: " + assignment.getTitle(), true, 11.5f);
+        cursor.writeLine("Klasse: " + (schoolClass != null ? schoolClass.getName() : "-")
+                + "   |   Test: " + (test != null ? test.getTitle() : "-")
+                + "   |   Datum: " + assignment.getExamDate(), false, 9.5f);
+        cursor.y -= 8;
+    }
+
+    private static void renderRubricSheetPage(
+            PdfCursor cursor,
+            Assignment assignment,
+            SchoolClass schoolClass,
+            TestDefinition test,
+            String studentLabel,
+            String score,
+            RubricDefinition rubric,
+            List<RubricRating> ratings) throws IOException {
+        Map<String, Integer> ratingByCode = new LinkedHashMap<>();
+        for (RubricRating rating : ratings) {
+            ratingByCode.put(rating.code(), rating.rating());
+        }
+
+        cursor.writeLine(rubric.title() != null && !rubric.title().isBlank()
+                ? rubric.title()
+                : "Bewertungsbogen", true, 13);
+        cursor.writeLine("Schüler/in: " + studentLabel
+                + "   |   Klasse: " + (schoolClass != null ? schoolClass.getName() : "-")
+                + "   |   Datum: " + assignment.getExamDate(), false, 9.5f);
+        cursor.writeLine("Arbeit: " + assignment.getTitle()
+                + (test != null ? " (" + test.getTitle() + ")" : "")
+                + "   |   Ergebnis: " + score, false, 9.5f);
+        cursor.y -= 6;
+
+        int steps = rubric.effectiveScaleSteps();
+        float codeColWidth = 34f;
+        float stepColWidth = 21f;
+        float scaleTotalWidth = steps * stepColWidth;
+        float labelColWidth = cursor.contentWidth - codeColWidth - scaleTotalWidth;
+
+        // Table header
+        String leftLbl = rubric.scaleLeftLabel() != null ? rubric.scaleLeftLabel() : "Trifft zu";
+        String rightLbl = rubric.scaleRightLabel() != null ? rubric.scaleRightLabel() : "Trifft nicht zu";
+        cursor.drawRubricHeaderRow(codeColWidth, labelColWidth, stepColWidth, steps, leftLbl, rightLbl);
+
+        String lastCategory = null;
+        for (RubricCriterion criterion : rubric.criteria()) {
+            String category = criterion.category() != null ? criterion.category().trim() : "";
+            if (!category.isEmpty() && !category.equals(lastCategory)) {
+                cursor.drawRubricCategoryRow(category, codeColWidth + labelColWidth + scaleTotalWidth);
+                lastCategory = category;
+            }
+            Integer selected = ratingByCode.get(criterion.code());
+            cursor.drawRubricCriterionRow(
+                    criterion.code(),
+                    criterion.label(),
+                    codeColWidth,
+                    labelColWidth,
+                    stepColWidth,
+                    steps,
+                    selected != null ? selected : 0);
+        }
+
+        if (rubric.footerNote() != null && !rubric.footerNote().isBlank()) {
+            cursor.y -= 8;
+            cursor.writeWrapped(rubric.footerNote(), false, 8.5f);
         }
     }
 
@@ -239,6 +362,104 @@ public class AssignmentExportService {
                 stream.endText();
                 y -= LINE_LEADING;
             }
+        }
+
+        void drawRubricHeaderRow(
+                float codeW,
+                float labelW,
+                float stepW,
+                int steps,
+                String leftLabel,
+                String rightLabel) throws IOException {
+            float rowH = 26f;
+            ensureSpace(rowH);
+            float x0 = MARGIN;
+            float topY = y;
+            float botY = y - rowH;
+
+            stream.setNonStrokingColor(new Color(232, 236, 242));
+            stream.addRect(x0, botY, codeW + labelW + steps * stepW, rowH);
+            stream.fill();
+            stream.setNonStrokingColor(Color.BLACK);
+
+            drawRect(x0, botY, codeW, rowH);
+            drawRect(x0 + codeW, botY, labelW, rowH);
+            drawRect(x0 + codeW + labelW, botY, steps * stepW, rowH);
+
+            drawCellText("Nr.", x0 + 4, topY - 12, true, 8.5f);
+            drawCellText("Kriterium", x0 + codeW + 4, topY - 12, true, 8.5f);
+            drawCellText(leftLabel + "  ↔  " + rightLabel, x0 + codeW + labelW + 3, topY - 10, false, 6.8f);
+            for (int s = 1; s <= steps; s++) {
+                float sx = x0 + codeW + labelW + (s - 1) * stepW;
+                drawCellText(String.valueOf(s), sx + stepW * 0.36f, botY + 4, true, 8f);
+            }
+            y = botY;
+        }
+
+        void drawRubricCategoryRow(String category, float totalW) throws IOException {
+            float rowH = 16f;
+            ensureSpace(rowH);
+            float botY = y - rowH;
+            stream.setNonStrokingColor(new Color(243, 244, 246));
+            stream.addRect(MARGIN, botY, totalW, rowH);
+            stream.fill();
+            stream.setNonStrokingColor(Color.BLACK);
+            drawRect(MARGIN, botY, totalW, rowH);
+            drawCellText(category, MARGIN + 4, y - 11.5f, true, 8.5f);
+            y = botY;
+        }
+
+        void drawRubricCriterionRow(
+                String code,
+                String label,
+                float codeW,
+                float labelW,
+                float stepW,
+                int steps,
+                int selectedStep) throws IOException {
+            float fontSize = 8.2f;
+            float lineStep = 10.5f;
+            String safeLabel = sanitizeForFont(label, fonts.unicode());
+            List<String> lines = wrap(safeLabel, fonts.regular(), fontSize, labelW - 8f);
+            float rowH = Math.max(17f, lines.size() * lineStep + 6f);
+            ensureSpace(rowH);
+
+            float x0 = MARGIN;
+            float topY = y;
+            float botY = y - rowH;
+
+            drawRect(x0, botY, codeW, rowH);
+            drawRect(x0 + codeW, botY, labelW, rowH);
+            for (int s = 1; s <= steps; s++) {
+                float sx = x0 + codeW + labelW + (s - 1) * stepW;
+                drawRect(sx, botY, stepW, rowH);
+                if (s == selectedStep) {
+                    drawCellText("X", sx + stepW * 0.34f, botY + (rowH - 8f) / 2f, true, 9.5f);
+                }
+            }
+
+            drawCellText(code, x0 + 4, topY - 11f, false, fontSize);
+            float ly = topY - 11f;
+            for (String line : lines) {
+                drawCellText(line, x0 + codeW + 4, ly, false, fontSize);
+                ly -= lineStep;
+            }
+            y = botY;
+        }
+
+        private void drawRect(float x, float bottomY, float w, float h) throws IOException {
+            stream.setLineWidth(0.5f);
+            stream.addRect(x, bottomY, w, h);
+            stream.stroke();
+        }
+
+        private void drawCellText(String text, float x, float baselineY, boolean bold, float size) throws IOException {
+            PDFont font = bold ? fonts.bold() : fonts.regular();
+            stream.beginText();
+            stream.setFont(font, size);
+            stream.newLineAtOffset(x, baselineY);
+            stream.showText(sanitizeForFont(text, fonts.unicode()));
+            stream.endText();
         }
 
         void close() throws IOException {

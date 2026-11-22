@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,6 +29,7 @@ public class AssignmentService {
     private final StudentWorkRepository studentWorkRepository;
     private final StudentWorkPageRepository pageRepository;
     private final ScanStorageService scanStorageService;
+    private final DocumentTextExtractor documentTextExtractor;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public AssignmentService(
@@ -37,12 +39,26 @@ public class AssignmentService {
             StudentWorkRepository studentWorkRepository,
             StudentWorkPageRepository pageRepository,
             ScanStorageService scanStorageService) {
+        this(assignmentRepository, studentRepository, testTaskRepository, studentWorkRepository, pageRepository,
+                scanStorageService, new DocumentTextExtractor());
+    }
+
+    @Autowired
+    public AssignmentService(
+            AssignmentRepository assignmentRepository,
+            StudentRepository studentRepository,
+            TestTaskRepository testTaskRepository,
+            StudentWorkRepository studentWorkRepository,
+            StudentWorkPageRepository pageRepository,
+            ScanStorageService scanStorageService,
+            DocumentTextExtractor documentTextExtractor) {
         this.assignmentRepository = assignmentRepository;
         this.studentRepository = studentRepository;
         this.testTaskRepository = testTaskRepository;
         this.studentWorkRepository = studentWorkRepository;
         this.pageRepository = pageRepository;
         this.scanStorageService = scanStorageService;
+        this.documentTextExtractor = documentTextExtractor;
     }
 
     @Transactional(readOnly = true)
@@ -149,6 +165,49 @@ public class AssignmentService {
         return created;
     }
 
+    /**
+     * Imports a digital text submission ({@code .docx}, {@code .txt}, {@code .md})
+     * by extracting its plain text directly into {@link StudentWork#getRecognizedText()}
+     * so no OCR step is required.
+     */
+    @Transactional
+    public StudentWork uploadTextSubmission(UUID studentWorkId, String filename, byte[] bytes) throws IOException {
+        StudentWork work = findWork(studentWorkId);
+        String extracted = documentTextExtractor.extractText(filename, bytes);
+        if (extracted == null || extracted.isBlank()) {
+            throw new IllegalArgumentException("Uploaded document contains no readable text: " + filename);
+        }
+        work.setRecognizedText(extracted);
+        if (work.getStatus() == StudentWorkStatus.NEW || work.getStatus() == StudentWorkStatus.ERROR) {
+            work.setStatus(StudentWorkStatus.UPLOADED);
+        }
+        return studentWorkRepository.save(work);
+    }
+
+    @Transactional
+    public StudentWork updateRecognizedText(UUID studentWorkId, String text) {
+        StudentWork work = findWork(studentWorkId);
+        String trimmed = text != null ? text.trim() : "";
+        work.setRecognizedText(trimmed.isEmpty() ? null : trimmed);
+        if (trimmed.isEmpty()) {
+            if (countPages(studentWorkId) == 0) {
+                work.setStatus(StudentWorkStatus.NEW);
+            }
+        } else if (work.getStatus() == StudentWorkStatus.NEW || work.getStatus() == StudentWorkStatus.ERROR) {
+            work.setStatus(StudentWorkStatus.UPLOADED);
+        }
+        return studentWorkRepository.save(work);
+    }
+
+    @Transactional(readOnly = true)
+    public boolean hasGradeableContent(StudentWork work) {
+        return work != null && (countPages(work.getId()) > 0 || hasTextSubmission(work));
+    }
+
+    public boolean hasTextSubmission(StudentWork work) {
+        return work != null && work.getRecognizedText() != null && !work.getRecognizedText().isBlank();
+    }
+
     @Transactional
     public void rotatePage(UUID pageId, int degreesClockwise) throws IOException {
         StudentWorkPage page = pageRepository.findById(pageId)
@@ -239,7 +298,9 @@ public class AssignmentService {
                 .map(t -> t.maxPoints() != null ? t.maxPoints() : BigDecimal.ZERO)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        work.setRecognizedText(result.recognizedText());
+        if (result.recognizedText() != null && !result.recognizedText().isBlank()) {
+            work.setRecognizedText(result.recognizedText());
+        }
         work.setOverallFeedback(result.overallFeedback());
         work.setGradingJson(serializeTaskEvaluations(tasks));
         work.setAchievedPoints(achieved);
@@ -249,6 +310,9 @@ public class AssignmentService {
         work.setPromptTokens(work.getPromptTokens() + result.promptTokens());
         work.setCompletionTokens(work.getCompletionTokens() + result.completionTokens());
         work.setModelUsed(result.modelUsed());
+        if (result.rubricRatings() != null && !result.rubricRatings().isEmpty()) {
+            work.setRubricRatingsJson(RubricJsonCodec.serializeRatings(result.rubricRatings()));
+        }
         work.setStatus(StudentWorkStatus.AI_GRADED);
         return studentWorkRepository.save(work);
     }
@@ -268,6 +332,17 @@ public class AssignmentService {
             String overallFeedback,
             List<TaskEvaluation> evaluations,
             StudentWorkStatus newStatus) {
+        return updateReview(studentWorkId, recognizedText, overallFeedback, evaluations, null, newStatus);
+    }
+
+    @Transactional
+    public StudentWork updateReview(
+            UUID studentWorkId,
+            String recognizedText,
+            String overallFeedback,
+            List<TaskEvaluation> evaluations,
+            List<RubricRating> rubricRatings,
+            StudentWorkStatus newStatus) {
         StudentWork work = findWork(studentWorkId);
         List<TaskEvaluation> effectiveTasks = evaluations == null ? List.of() : evaluations;
         BigDecimal achieved = effectiveTasks.stream()
@@ -280,6 +355,9 @@ public class AssignmentService {
         work.setRecognizedText(recognizedText);
         work.setOverallFeedback(overallFeedback);
         work.setGradingJson(serializeTaskEvaluations(effectiveTasks));
+        if (rubricRatings != null) {
+            work.setRubricRatingsJson(RubricJsonCodec.serializeRatings(rubricRatings));
+        }
         work.setAchievedPoints(achieved);
         if (max.signum() > 0) {
             work.setMaxPoints(max);

@@ -35,11 +35,20 @@ public class BatchGradingRunner {
             UUID assignmentId,
             Consumer<ProgressUpdate> onProgress,
             Runnable onCompleted) {
+        return gradeAssignmentBatchAsync(assignmentId, false, onProgress, onCompleted);
+    }
+
+    public CompletableFuture<Void> gradeAssignmentBatchAsync(
+            UUID assignmentId,
+            boolean includeAlreadyGraded,
+            Consumer<ProgressUpdate> onProgress,
+            Runnable onCompleted) {
         return CompletableFuture.runAsync(() -> {
             List<StudentWork> candidates = assignmentService.findWorks(assignmentId).stream()
-                    .filter(work -> (work.getStatus() == StudentWorkStatus.UPLOADED
+                    .filter(work -> (includeAlreadyGraded
+                            || work.getStatus() == StudentWorkStatus.UPLOADED
                             || work.getStatus() == StudentWorkStatus.ERROR)
-                            && assignmentService.countPages(work.getId()) > 0)
+                            && assignmentService.hasGradeableContent(work))
                     .toList();
 
             int total = candidates.size();

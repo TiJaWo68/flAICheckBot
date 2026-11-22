@@ -37,6 +37,8 @@ import com.vaadin.flow.theme.lumo.LumoUtility;
 
 import de.in.fcb.exams.DocumentTextExtractor;
 import de.in.fcb.exams.ForeignLanguage;
+import de.in.fcb.exams.RubricDefinition;
+import de.in.fcb.exams.RubricJsonCodec;
 import de.in.fcb.exams.TestDefinition;
 import de.in.fcb.exams.TestDefinitionService;
 import de.in.fcb.exams.TestTask;
@@ -65,6 +67,9 @@ public class TestsView extends VerticalLayout implements HasDynamicTitle {
     private final Button aiExtractButton = new Button();
     private final Button addTaskButton = new Button();
     private final Upload docUpload;
+    private final Upload rubricUpload;
+    private final Span rubricStatusBadge = new Span();
+    private final Button clearRubricButton = new Button();
     private final Map<String, ByteArrayOutputStream> uploadBuffers = new HashMap<>();
 
     private TestDefinition selectedTest;
@@ -84,6 +89,21 @@ public class TestsView extends VerticalLayout implements HasDynamicTitle {
         docUpload.setDropLabel(new Span(getTranslation("exams.tests.upload.drop")));
         docUpload.setWidthFull();
         docUpload.addSucceededListener(event -> handleDocumentUpload(event.getFileName()));
+
+        rubricUpload = new Upload(this::receiveUpload);
+        rubricUpload.setAcceptedFileTypes(".docx", ".pdf");
+        rubricUpload.setMaxFiles(1);
+        rubricUpload.setUploadButton(new Button(
+                getTranslation("exams.tests.rubric.upload"), VaadinIcon.CLIPBOARD_CHECK.create()));
+        rubricUpload.setDropLabel(new Span(getTranslation("exams.tests.upload.drop")));
+        rubricUpload.addSucceededListener(event -> handleRubricUpload(event.getFileName()));
+
+        clearRubricButton.setText(getTranslation("exams.tests.rubric.clear"));
+        clearRubricButton.setIcon(VaadinIcon.TRASH.create());
+        clearRubricButton.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_ERROR);
+        clearRubricButton.addClickListener(e -> clearRubric());
+
+        rubricStatusBadge.getElement().getThemeList().add("badge pill");
 
         configureTestGrid();
         configureTaskGrid();
@@ -150,13 +170,18 @@ public class TestsView extends VerticalLayout implements HasDynamicTitle {
         addTaskButton.addClickListener(e -> openNewTaskDialog());
 
         HorizontalLayout sourceActions = new HorizontalLayout(saveSourceButton, aiExtractButton);
+        HorizontalLayout rubricBar = new HorizontalLayout(rubricUpload, rubricStatusBadge, clearRubricButton);
+        rubricBar.setWidthFull();
+        rubricBar.setDefaultVerticalComponentAlignment(Alignment.CENTER);
+        rubricBar.getStyle().set("flex-wrap", "wrap");
+
         HorizontalLayout taskHeader = new HorizontalLayout(tasksTitle, addTaskButton);
         taskHeader.setWidthFull();
         taskHeader.setDefaultVerticalComponentAlignment(Alignment.CENTER);
         taskHeader.expand(tasksTitle);
 
         VerticalLayout pane = new VerticalLayout(
-                selectedTestInfo, docUpload, sourceTextArea, sourceActions, taskHeader, taskGrid);
+                selectedTestInfo, docUpload, sourceTextArea, sourceActions, rubricBar, taskHeader, taskGrid);
         pane.setSizeFull();
         pane.setPadding(false);
         pane.setSpacing(true);
@@ -260,10 +285,23 @@ public class TestsView extends VerticalLayout implements HasDynamicTitle {
     private void refreshDetail() {
         boolean hasTest = selectedTest != null;
         docUpload.setVisible(hasTest);
+        rubricUpload.setVisible(hasTest);
+        rubricStatusBadge.setVisible(hasTest);
         sourceTextArea.setEnabled(hasTest);
         saveSourceButton.setEnabled(hasTest);
         aiExtractButton.setEnabled(hasTest);
         addTaskButton.setEnabled(hasTest);
+        if (!hasTest) {
+            clearRubricButton.setVisible(false);
+        } else {
+            RubricDefinition rubric = RubricJsonCodec.parseRubric(selectedTest.getRubricJson());
+            boolean hasRubric = rubric != null && rubric.criteria() != null && !rubric.criteria().isEmpty();
+            clearRubricButton.setVisible(hasRubric);
+            rubricStatusBadge.setText(hasRubric
+                    ? getTranslation("exams.tests.rubric.active",
+                            rubric.criteria().size(), rubric.effectiveScaleSteps())
+                    : getTranslation("exams.tests.rubric.none"));
+        }
 
         if (!hasTest) {
             selectedTestInfo.setText(getTranslation("exams.tests.none-selected"));
@@ -281,6 +319,34 @@ public class TestsView extends VerticalLayout implements HasDynamicTitle {
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         uploadBuffers.put(fileName, buffer);
         return buffer;
+    }
+
+    private void handleRubricUpload(String fileName) {
+        ByteArrayOutputStream buffer = uploadBuffers.remove(fileName);
+        if (buffer == null || selectedTest == null) {
+            return;
+        }
+        try {
+            RubricDefinition rubric = testService.importRubricDocument(
+                    selectedTest.getId(), fileName, buffer.toByteArray());
+            rubricUpload.clearFileList();
+            refreshTests(selectedTest.getId());
+            Notification.show(
+                    getTranslation("exams.tests.rubric.imported", rubric.criteria().size()),
+                    3500,
+                    Notification.Position.MIDDLE);
+        } catch (Exception ex) {
+            Notification.show(ex.getMessage(), 5000, Notification.Position.MIDDLE);
+        }
+    }
+
+    private void clearRubric() {
+        if (selectedTest == null) {
+            return;
+        }
+        testService.clearRubric(selectedTest.getId());
+        refreshTests(selectedTest.getId());
+        Notification.show(getTranslation("exams.tests.rubric.cleared"), 2500, Notification.Position.MIDDLE);
     }
 
     private void handleDocumentUpload(String fileName) {

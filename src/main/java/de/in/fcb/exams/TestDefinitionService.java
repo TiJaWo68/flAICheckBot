@@ -1,10 +1,14 @@
 package de.in.fcb.exams;
 
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,6 +29,7 @@ public class TestDefinitionService {
     private final AssignmentRepository assignmentRepository;
     private final AppSettingService appSettingService;
     private final AiClient aiClient;
+    private final DocumentTextExtractor textExtractor;
 
     public TestDefinitionService(
             TestDefinitionRepository testRepository,
@@ -32,11 +37,24 @@ public class TestDefinitionService {
             AssignmentRepository assignmentRepository,
             AppSettingService appSettingService,
             AiClient aiClient) {
+        this(testRepository, taskRepository, assignmentRepository, appSettingService, aiClient,
+                new DocumentTextExtractor());
+    }
+
+    @Autowired
+    public TestDefinitionService(
+            TestDefinitionRepository testRepository,
+            TestTaskRepository taskRepository,
+            AssignmentRepository assignmentRepository,
+            AppSettingService appSettingService,
+            AiClient aiClient,
+            DocumentTextExtractor textExtractor) {
         this.testRepository = testRepository;
         this.taskRepository = taskRepository;
         this.assignmentRepository = assignmentRepository;
         this.appSettingService = appSettingService;
         this.aiClient = aiClient;
+        this.textExtractor = textExtractor;
     }
 
     @Transactional(readOnly = true)
@@ -157,5 +175,36 @@ public class TestDefinitionService {
             saved.add(taskRepository.save(task));
         }
         return saved;
+    }
+
+    @Transactional
+    public RubricDefinition importRubricDocument(UUID testId, String filename, byte[] content) throws IOException {
+        TestDefinition test = findTest(testId);
+        String lower = filename == null ? "" : filename.trim().toLowerCase(Locale.ROOT);
+        RubricDefinition rubric = null;
+        if (lower.endsWith(".docx")) {
+            Optional<RubricDefinition> parsed = textExtractor.extractDocxWrittenRubric(content);
+            if (parsed.isPresent()) {
+                rubric = parsed.get();
+            }
+        }
+        if (rubric == null) {
+            String text = textExtractor.extractText(filename, content);
+            AiConfig config = appSettingService.getAiConfig();
+            rubric = aiClient.extractRubricFromText(config, text);
+        }
+        if (rubric == null || rubric.criteria() == null || rubric.criteria().isEmpty()) {
+            throw new IllegalArgumentException("No evaluation rubric criteria could be extracted from " + filename);
+        }
+        test.setRubricJson(RubricJsonCodec.serializeRubric(rubric));
+        testRepository.save(test);
+        return rubric;
+    }
+
+    @Transactional
+    public void clearRubric(UUID testId) {
+        TestDefinition test = findTest(testId);
+        test.setRubricJson(null);
+        testRepository.save(test);
     }
 }

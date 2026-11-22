@@ -122,7 +122,8 @@ class ExamWorkflowE2ETest {
                 Statement stmt = conn.createStatement()) {
             String v1 = Files.readString(Path.of("src/main/resources/db/migration/V1__init_security_and_settings.sql"));
             String v2 = Files.readString(Path.of("src/main/resources/db/migration/V2__domain_model.sql"));
-            String h2Sql = (v1 + "\n" + v2)
+            String v3 = Files.readString(Path.of("src/main/resources/db/migration/V3__rubric_sheet.sql"));
+            String h2Sql = (v1 + "\n" + v2 + "\n" + v3)
                     .replace("UUID PRIMARY KEY DEFAULT gen_random_uuid()", "UUID DEFAULT gen_random_uuid() PRIMARY KEY")
                     .replace("TIMESTAMPTZ", "TIMESTAMP WITH TIME ZONE");
             stmt.execute("DROP ALL OBJECTS;\n" + h2Sql);
@@ -176,6 +177,7 @@ class ExamWorkflowE2ETest {
                         AiConfig config,
                         TestDefinition test,
                         List<TestTask> tasks,
+                        de.in.fcb.exams.RubricDefinition rubric,
                         String studentExternalId,
                         List<byte[]> pagePngBytes) {
                     return new GradingResult(
@@ -320,11 +322,11 @@ class ExamWorkflowE2ETest {
                 assertThat(page.getByText("S01").first()).isVisible();
 
                 Path sampleScan = createSamplePngFile(tempStorageDir.resolve("scan-s01.png"));
-                page.getByTitle("Scans hochladen & schwärzen").first().click();
+                page.getByTitle("Abgabe hochladen & schwärzen / anonymisieren").first().click();
                 Locator scanDialog = page.locator("vaadin-dialog[opened]").last();
                 FileChooser scanChooser = page.waitForFileChooser(() -> scanDialog.getByRole(
                         AriaRole.BUTTON,
-                        new Locator.GetByRoleOptions().setName("Scans hochladen (.pdf, .png, .jpg)")).click());
+                        new Locator.GetByRoleOptions().setName("Abgabe hochladen (.pdf, .png, .jpg, .docx)")).click());
                 scanChooser.setFiles(sampleScan);
                 Locator scanImg = scanDialog.locator("img").first();
                 assertThat(scanImg).isVisible(new LocatorAssertions.IsVisibleOptions().setTimeout(15_000));

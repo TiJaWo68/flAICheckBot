@@ -39,6 +39,9 @@ public class TestDefinition {
     @Column(name = "source_text", columnDefinition = "text")
     private String sourceText;
 
+    @Column(name = "rubric_json", columnDefinition = "text")
+    private String rubricJson;
+
     @Column(name = "created_at", nullable = false, insertable = false, updatable = false)
     private OffsetDateTime createdAt;
 
@@ -88,6 +91,14 @@ public class TestDefinition {
 
     public void setSourceText(String sourceText) {
         this.sourceText = sourceText;
+    }
+
+    public String getRubricJson() {
+        return rubricJson;
+    }
+
+    public void setRubricJson(String rubricJson) {
+        this.rubricJson = rubricJson;
     }
 
     public OffsetDateTime getCreatedAt() {

@@ -6,6 +6,7 @@ import java.io.OutputStream;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import com.vaadin.flow.component.ClientCallable;
@@ -20,6 +21,7 @@ import com.vaadin.flow.component.notification.Notification;
 import com.vaadin.flow.component.orderedlayout.FlexComponent.Alignment;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
+import com.vaadin.flow.component.textfield.TextArea;
 import com.vaadin.flow.component.upload.Upload;
 import com.vaadin.flow.theme.lumo.LumoUtility;
 
@@ -30,9 +32,10 @@ import de.in.fcb.exams.StudentWork;
 import de.in.fcb.exams.StudentWorkPage;
 
 /**
- * Dialog for uploading scan pages (PDF or images), previewing them, rotating
- * pages, interactively drawing black redaction boxes with the mouse, and
- * undoing or resetting redactions without losing the unredacted local backup.
+ * Dialog for uploading student submissions (PDF/image scans or digital
+ * {@code .docx}/{@code .txt}/{@code .md} documents), rotating/redacting scan
+ * pages interactively with the mouse, or inspecting/anonymizing extracted
+ * digital text prior to AI grading.
  */
 public class ScanRedactionDialog extends Dialog {
 
@@ -49,12 +52,19 @@ public class ScanRedactionDialog extends Dialog {
     private final Button undoRedactionButton = new Button();
     private final Button clearRedactionsButton = new Button();
     private final Button deletePageButton = new Button();
+    private final HorizontalLayout pageControls;
 
     private final Span drawHint = new Span();
     private final Image previewImage = new Image();
     private final Div selectionOverlay = new Div();
     private final Div imageStage;
     private final Span emptyLabel = new Span();
+    private final Div previewContainer;
+
+    private final TextArea textSubmissionArea = new TextArea();
+    private final Button saveTextButton = new Button();
+    private final Button clearTextButton = new Button();
+    private final VerticalLayout textSubmissionPane;
 
     private StudentWork currentWork;
     private List<StudentWorkPage> pages = List.of();
@@ -72,7 +82,7 @@ public class ScanRedactionDialog extends Dialog {
         setCloseOnOutsideClick(false);
 
         upload = new Upload(this::receiveUpload);
-        upload.setAcceptedFileTypes(".pdf", ".png", ".jpg", ".jpeg");
+        upload.setAcceptedFileTypes(".pdf", ".png", ".jpg", ".jpeg", ".docx", ".txt", ".md");
         upload.setMaxFiles(20);
         upload.setUploadButton(new Button(getTranslation("exams.scans.upload.button"), VaadinIcon.UPLOAD.create()));
         upload.setDropLabel(new Span(getTranslation("exams.scans.upload.drop")));
@@ -100,7 +110,7 @@ public class ScanRedactionDialog extends Dialog {
         deletePageButton.addThemeVariants(ButtonVariant.LUMO_ERROR);
         deletePageButton.addClickListener(e -> deleteCurrentPage());
 
-        HorizontalLayout pageControls = new HorizontalLayout(
+        pageControls = new HorizontalLayout(
                 prevButton, pageIndicator, nextButton, rotateButton,
                 undoRedactionButton, clearRedactionsButton, deletePageButton);
         pageControls.setWidthFull();
@@ -137,26 +147,46 @@ public class ScanRedactionDialog extends Dialog {
         emptyLabel.setText(getTranslation("exams.scans.empty"));
         emptyLabel.addClassNames(LumoUtility.TextColor.SECONDARY);
 
-        Div previewContainer = new Div(emptyLabel, imageStage);
+        previewContainer = new Div(emptyLabel, imageStage);
         previewContainer.setWidthFull();
         previewContainer.getStyle().set("overflow", "auto");
         previewContainer.getStyle().set("flex", "1 1 auto");
         previewContainer.getStyle().set("text-align", "center");
 
+        textSubmissionArea.setLabel(getTranslation("exams.scans.text.label"));
+        textSubmissionArea.setSizeFull();
+        saveTextButton.setText(getTranslation("exams.scans.text.save"));
+        saveTextButton.setIcon(VaadinIcon.CHECK.create());
+        saveTextButton.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        saveTextButton.addClickListener(e -> saveTextSubmission());
+
+        clearTextButton.setText(getTranslation("exams.scans.text.clear"));
+        clearTextButton.setIcon(VaadinIcon.TRASH.create());
+        clearTextButton.addThemeVariants(ButtonVariant.LUMO_ERROR);
+        clearTextButton.addClickListener(e -> clearTextSubmission());
+
+        HorizontalLayout textActions = new HorizontalLayout(saveTextButton, clearTextButton);
+        textSubmissionPane = new VerticalLayout(textSubmissionArea, textActions);
+        textSubmissionPane.setSizeFull();
+        textSubmissionPane.setPadding(false);
+        textSubmissionPane.setSpacing(true);
+        textSubmissionPane.expand(textSubmissionArea);
+        textSubmissionPane.setVisible(false);
+
         Button closeButton = new Button(getTranslation("ui.dialog.close"), e -> close());
         closeButton.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
         getFooter().add(closeButton);
 
-        VerticalLayout root = new VerticalLayout(upload, pageControls, drawHint, previewContainer);
+        VerticalLayout root = new VerticalLayout(upload, pageControls, drawHint, previewContainer, textSubmissionPane);
         root.setSizeFull();
         root.setPadding(false);
         root.setSpacing(true);
-        root.expand(previewContainer);
+        root.expand(previewContainer, textSubmissionPane);
         add(root);
     }
 
     public void openForWork(StudentWork work, Student student, Runnable onChanged) {
-        this.currentWork = work;
+        this.currentWork = work != null ? assignmentService.findWork(work.getId()) : null;
         this.onChanged = onChanged;
         this.currentIndex = 0;
         this.upload.clearFileList();
@@ -260,7 +290,12 @@ public class ScanRedactionDialog extends Dialog {
             return;
         }
         try {
-            assignmentService.uploadPages(currentWork.getId(), fileName, buffer.toByteArray());
+            if (isTextDocument(fileName)) {
+                currentWork = assignmentService.uploadTextSubmission(
+                        currentWork.getId(), fileName, buffer.toByteArray());
+            } else {
+                assignmentService.uploadPages(currentWork.getId(), fileName, buffer.toByteArray());
+            }
             reloadPages();
             if (onChanged != null) {
                 onChanged.run();
@@ -273,8 +308,21 @@ public class ScanRedactionDialog extends Dialog {
         }
     }
 
+    private static boolean isTextDocument(String fileName) {
+        if (fileName == null) {
+            return false;
+        }
+        String lower = fileName.trim().toLowerCase(Locale.ROOT);
+        return lower.endsWith(".docx") || lower.endsWith(".txt") || lower.endsWith(".md");
+    }
+
     private void reloadPages() {
-        pages = currentWork != null ? assignmentService.findPages(currentWork.getId()) : List.of();
+        if (currentWork != null) {
+            currentWork = assignmentService.findWork(currentWork.getId());
+            pages = assignmentService.findPages(currentWork.getId());
+        } else {
+            pages = List.of();
+        }
         if (currentIndex >= pages.size()) {
             currentIndex = Math.max(0, pages.size() - 1);
         }
@@ -283,6 +331,18 @@ public class ScanRedactionDialog extends Dialog {
 
     private void showPage(int index) {
         boolean hasPages = !pages.isEmpty();
+        boolean hasTextOnly = !hasPages && assignmentService.hasTextSubmission(currentWork);
+
+        pageControls.setVisible(!hasTextOnly);
+        previewContainer.setVisible(!hasTextOnly);
+        textSubmissionPane.setVisible(hasTextOnly);
+
+        if (hasTextOnly) {
+            drawHint.setVisible(false);
+            textSubmissionArea.setValue(currentWork.getRecognizedText() != null ? currentWork.getRecognizedText() : "");
+            return;
+        }
+
         prevButton.setEnabled(hasPages && index > 0);
         nextButton.setEnabled(hasPages && index < pages.size() - 1);
         rotateButton.setEnabled(hasPages);
@@ -313,6 +373,30 @@ public class ScanRedactionDialog extends Dialog {
             previewImage.setSrc("");
             Notification.show(ex.getMessage(), 4000, Notification.Position.MIDDLE);
         }
+    }
+
+    private void saveTextSubmission() {
+        if (currentWork == null) {
+            return;
+        }
+        currentWork = assignmentService.updateRecognizedText(currentWork.getId(), textSubmissionArea.getValue());
+        reloadPages();
+        if (onChanged != null) {
+            onChanged.run();
+        }
+        Notification.show(getTranslation("exams.scans.text.saved"), 2500, Notification.Position.MIDDLE);
+    }
+
+    private void clearTextSubmission() {
+        if (currentWork == null) {
+            return;
+        }
+        currentWork = assignmentService.updateRecognizedText(currentWork.getId(), "");
+        reloadPages();
+        if (onChanged != null) {
+            onChanged.run();
+        }
+        Notification.show(getTranslation("exams.scans.text.cleared"), 2500, Notification.Position.MIDDLE);
     }
 
     private void rotateCurrentPage() {

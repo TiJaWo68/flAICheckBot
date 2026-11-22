@@ -78,4 +78,36 @@ class DocumentTextExtractorTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Unsupported");
     }
+
+    @Test
+    void extractsWrittenRubricTableFromMultiSectionDocx() throws Exception {
+        String xml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                  <w:body>
+                    <w:p><w:r><w:t>Bewertungskriterien der schriftlichen Ausarbeitung (durch FL): 40%</w:t></w:r></w:p>
+                    <w:tbl>
+                      <w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Inhalt</w:t></w:r></w:p></w:tc></w:tr>
+                      <w:tr><w:tc><w:p><w:r><w:t>1.1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Gedankenführung</w:t></w:r></w:p></w:tc><w:tc/><w:tc/><w:tc/><w:tc/><w:tc/><w:tc/></w:tr>
+                      <w:tr><w:tc><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Sprache</w:t></w:r></w:p></w:tc></w:tr>
+                      <w:tr><w:tc><w:p><w:r><w:t>2.1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Ausdruck</w:t></w:r></w:p></w:tc><w:tc/><w:tc/><w:tc/><w:tc/><w:tc/><w:tc/></w:tr>
+                    </w:tbl>
+                  </w:body>
+                </w:document>
+                """;
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(baos)) {
+            zip.putNextEntry(new ZipEntry("word/document.xml"));
+            zip.write(xml.getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+
+        RubricDefinition rubric = extractor.extractDocxWrittenRubric(baos.toByteArray()).orElseThrow();
+
+        assertThat(rubric.scaleSteps()).isEqualTo(6);
+        assertThat(rubric.criteria()).hasSize(2);
+        assertThat(rubric.criteria().get(0).code()).isEqualTo("1.1");
+        assertThat(rubric.criteria().get(0).category()).isEqualTo("Inhalt");
+        assertThat(rubric.criteria().get(1).code()).isEqualTo("2.1");
+    }
 }

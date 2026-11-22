@@ -147,4 +147,47 @@ class AssignmentServiceTest {
         assertThat(service.parseRedactionBoxes(page.getRedactionBoxesJson())).isEmpty();
         assertThat(service.undoLastRedaction(pageId)).isFalse();
     }
+
+    @Test
+    void importsDocxTextSubmissionWithoutOcrAndPreservesStoredTextOnGrading() throws Exception {
+        UUID workId = UUID.randomUUID();
+        StudentWork work = new StudentWork();
+        work.setId(workId);
+        work.setStatus(StudentWorkStatus.NEW);
+        when(studentWorkRepository.findById(workId)).thenReturn(Optional.of(work));
+        when(studentWorkRepository.save(any(StudentWork.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(pageRepository.countByStudentWorkId(workId)).thenReturn(0L);
+
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(baos)) {
+            zip.putNextEntry(new java.util.zip.ZipEntry("word/document.xml"));
+            zip.write("""
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                      <w:body>
+                        <w:p><w:r><w:t>Titel: KI in der Schule</w:t></w:r></w:p>
+                        <w:p><w:r><w:t>Einleitung auf Deutsch.</w:t></w:r></w:p>
+                      </w:body>
+                    </w:document>
+                    """.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+
+        StudentWork uploaded = service.uploadTextSubmission(workId, "facharbeit.docx", baos.toByteArray());
+        assertThat(uploaded.getStatus()).isEqualTo(StudentWorkStatus.UPLOADED);
+        assertThat(uploaded.getRecognizedText()).contains("Titel: KI in der Schule");
+        assertThat(service.hasGradeableContent(uploaded)).isTrue();
+
+        GradingResult result = new GradingResult(
+                "",
+                "Überzeugende Struktur.",
+                List.of(new TaskEvaluation(1, "Inhalt", "Einleitung", new BigDecimal("18"), new BigDecimal("20"),
+                        "Sehr gut", "")),
+                900,
+                140,
+                "gemini-3.8-flash");
+        StudentWork graded = service.saveAiGradingResult(workId, result);
+        assertThat(graded.getRecognizedText()).contains("Titel: KI in der Schule");
+        assertThat(graded.getStatus()).isEqualTo(StudentWorkStatus.AI_GRADED);
+    }
 }
