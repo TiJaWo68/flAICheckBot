@@ -1,20 +1,24 @@
 package de.in.fcb.ui.dashboard;
 
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.GrantedAuthority;
-import org.springframework.security.core.context.SecurityContextHolder;
 
 import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.button.ButtonVariant;
+import com.vaadin.flow.component.grid.Grid;
+import com.vaadin.flow.component.grid.GridSortOrder;
+import com.vaadin.flow.component.grid.GridVariant;
 import com.vaadin.flow.component.html.H2;
-import com.vaadin.flow.component.html.Paragraph;
+import com.vaadin.flow.component.html.H3;
 import com.vaadin.flow.component.html.Span;
 import com.vaadin.flow.component.icon.VaadinIcon;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
+import com.vaadin.flow.data.provider.SortDirection;
+import com.vaadin.flow.data.renderer.ComponentRenderer;
 import com.vaadin.flow.router.HasDynamicTitle;
 import com.vaadin.flow.router.Route;
 import com.vaadin.flow.theme.lumo.LumoUtility;
@@ -22,30 +26,30 @@ import com.vaadin.flow.theme.lumo.LumoUtility;
 import de.in.fcb.admin.AppSettingService;
 import de.in.fcb.ai.AiConfig;
 import de.in.fcb.exams.AssignmentRepository;
+import de.in.fcb.exams.DashboardService;
+import de.in.fcb.exams.DashboardService.DashboardOverview;
+import de.in.fcb.exams.DashboardService.HistoryItem;
+import de.in.fcb.exams.DashboardService.OpenTaskItem;
 import de.in.fcb.exams.SchoolClassRepository;
 import de.in.fcb.exams.StudentWorkRepository;
 import de.in.fcb.exams.StudentWorkStatus;
 import de.in.fcb.exams.TestDefinitionRepository;
+import de.in.fcb.i18n.DateFormatter;
 import de.in.fcb.ui.ResponsiveStyles;
-import de.in.fcb.ui.admin.AdminView;
-import de.in.fcb.ui.exams.AssignmentsView;
-import de.in.fcb.ui.exams.ClassesView;
-import de.in.fcb.ui.exams.TestsView;
 import de.in.fcb.ui.layout.MainLayout;
 import jakarta.annotation.security.PermitAll;
 
 /**
- * Initial landing dashboard shown after authentication with exam KPIs and
- * quick navigation links.
+ * Landing dashboard displaying open teacher work items (OP-Liste) with direct
+ * resume links and a sortable chronological activity history across classes,
+ * tests, and exam assignments.
  */
 @Route(value = "", layout = MainLayout.class)
 @PermitAll
 public class DashboardView extends VerticalLayout implements HasDynamicTitle {
 
-    private static final String ROLE_ADMIN = "ROLE_ADMIN";
-
     public DashboardView() {
-        this(null, null, null, null, null);
+        this(null, null, null, null, null, null);
     }
 
     @Autowired
@@ -54,35 +58,30 @@ public class DashboardView extends VerticalLayout implements HasDynamicTitle {
             @Autowired(required = false) SchoolClassRepository classRepository,
             @Autowired(required = false) TestDefinitionRepository testRepository,
             @Autowired(required = false) AssignmentRepository assignmentRepository,
-            @Autowired(required = false) StudentWorkRepository studentWorkRepository) {
+            @Autowired(required = false) StudentWorkRepository studentWorkRepository,
+            @Autowired(required = false) DashboardService dashboardService) {
         addClassName(ResponsiveStyles.DASHBOARD_VIEW);
         setSizeFull();
         setPadding(true);
         setSpacing(true);
+        getStyle().set("overflow-y", "auto");
 
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        String username = auth != null ? auth.getName() : "";
-
-        VerticalLayout card = new VerticalLayout();
-        card.setMaxWidth("920px");
-        card.setWidthFull();
-        card.setPadding(true);
-        card.setSpacing(true);
-        card.addClassNames(
+        VerticalLayout headerCard = new VerticalLayout();
+        headerCard.setWidthFull();
+        headerCard.setPadding(true);
+        headerCard.setSpacing(false);
+        headerCard.addClassNames(
                 LumoUtility.Background.CONTRAST_5,
                 LumoUtility.BorderRadius.LARGE,
-                LumoUtility.Padding.LARGE);
+                LumoUtility.Padding.MEDIUM);
 
         H2 heading = new H2(getTranslation("ui.dashboard.title"));
         heading.addClassNames(LumoUtility.Margin.NONE);
 
-        Span subtitle = new Span(getTranslation("ui.dashboard.subtitle"));
-        subtitle.addClassNames(LumoUtility.TextColor.SECONDARY, LumoUtility.FontSize.SMALL);
-
-        Paragraph welcome = new Paragraph(getTranslation("ui.dashboard.welcome", username));
-        welcome.addClassNames(LumoUtility.Margin.Bottom.NONE);
-
-        card.add(heading, subtitle, welcome);
+        HorizontalLayout topRow = new HorizontalLayout(heading);
+        topRow.setWidthFull();
+        topRow.setDefaultVerticalComponentAlignment(Alignment.CENTER);
+        topRow.expand(heading);
 
         if (appSettingService != null) {
             AiConfig aiConfig = appSettingService.getAiConfig();
@@ -93,8 +92,10 @@ public class DashboardView extends VerticalLayout implements HasDynamicTitle {
                     : getTranslation("ui.dashboard.ai-status.unconfigured"));
             aiBadge.getElement().getThemeList().add("badge");
             aiBadge.getElement().getThemeList().add(aiConfig.isConfigured() ? "success" : "contrast");
-            card.add(aiBadge);
+            topRow.add(aiBadge);
         }
+
+        headerCard.add(topRow);
 
         if (classRepository != null && testRepository != null
                 && assignmentRepository != null && studentWorkRepository != null) {
@@ -107,30 +108,162 @@ public class DashboardView extends VerticalLayout implements HasDynamicTitle {
                                     List.of(StudentWorkStatus.AI_GRADED, StudentWorkStatus.REVIEWED))));
             kpiRow.setWidthFull();
             kpiRow.getStyle().set("flex-wrap", "wrap");
-            card.add(kpiRow);
+            headerCard.add(kpiRow);
         }
 
-        HorizontalLayout quickActions = new HorizontalLayout();
-        quickActions.getStyle().set("flex-wrap", "wrap");
-        Button classesBtn = new Button(getTranslation("ui.nav.classes"), VaadinIcon.GROUP.create(),
-                e -> getUI().ifPresent(ui -> ui.navigate(ClassesView.class)));
-        Button testsBtn = new Button(getTranslation("ui.nav.tests"), VaadinIcon.CLIPBOARD_TEXT.create(),
-                e -> getUI().ifPresent(ui -> ui.navigate(TestsView.class)));
-        Button assignmentsBtn = new Button(getTranslation("ui.nav.assignments"), VaadinIcon.ACADEMY_CAP.create(),
-                e -> getUI().ifPresent(ui -> ui.navigate(AssignmentsView.class)));
-        assignmentsBtn.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
-        quickActions.add(classesBtn, testsBtn, assignmentsBtn);
+        add(headerCard);
 
-        if (isAdmin(auth)) {
-            Button adminButton = new Button(
-                    getTranslation("ui.dashboard.admin-link"),
-                    VaadinIcon.COG.create(),
-                    event -> getUI().ifPresent(ui -> ui.navigate(AdminView.class)));
-            quickActions.add(adminButton);
+        if (dashboardService != null) {
+            DashboardOverview overview = dashboardService.loadOverview();
+            add(createOpenTasksSection(overview.openTasks()));
+            add(createHistorySection(overview.history()));
+        }
+    }
+
+    private VerticalLayout createOpenTasksSection(List<OpenTaskItem> openTasks) {
+        VerticalLayout section = new VerticalLayout();
+        section.setWidthFull();
+        section.setPadding(true);
+        section.setSpacing(true);
+        section.addClassNames(
+                LumoUtility.Background.CONTRAST_5,
+                LumoUtility.BorderRadius.LARGE,
+                LumoUtility.Padding.MEDIUM);
+
+        H3 title = new H3(getTranslation("ui.dashboard.open-tasks.title"));
+        title.addClassNames(LumoUtility.Margin.NONE, LumoUtility.FontSize.LARGE);
+        section.add(title);
+
+        if (openTasks.isEmpty()) {
+            Span empty = new Span(getTranslation("ui.dashboard.open-tasks.empty"));
+            empty.addClassNames(LumoUtility.TextColor.SECONDARY);
+            section.add(empty);
+            return section;
         }
 
-        card.add(quickActions);
-        add(card);
+        Grid<OpenTaskItem> grid = new Grid<>(OpenTaskItem.class, false);
+        grid.setWidthFull();
+        grid.setAllRowsVisible(true);
+        grid.addThemeVariants(GridVariant.LUMO_ROW_STRIPES, GridVariant.LUMO_COMPACT);
+
+        grid.addColumn(new ComponentRenderer<>(this::renderOpenTaskLink))
+                .setHeader(getTranslation("ui.dashboard.open-tasks.col.task"))
+                .setFlexGrow(2);
+        grid.addColumn(OpenTaskItem::className)
+                .setHeader(getTranslation("exams.assignments.col.class"))
+                .setSortable(true)
+                .setAutoWidth(true);
+        grid.addColumn(OpenTaskItem::testTitle)
+                .setHeader(getTranslation("exams.assignments.col.test"))
+                .setSortable(true)
+                .setAutoWidth(true);
+        grid.addColumn(item -> DateFormatter.formatDateTime(item.startedAt(), getLocale()))
+                .setHeader(getTranslation("ui.dashboard.col.started"))
+                .setComparator(Comparator.comparing(OpenTaskItem::startedAt,
+                        Comparator.nullsLast(Comparator.naturalOrder())))
+                .setSortable(true)
+                .setAutoWidth(true);
+        grid.addColumn(item -> DateFormatter.formatDateTime(item.lastModifiedAt(), getLocale()))
+                .setHeader(getTranslation("ui.dashboard.col.updated"))
+                .setComparator(Comparator.comparing(OpenTaskItem::lastModifiedAt,
+                        Comparator.nullsLast(Comparator.naturalOrder())))
+                .setSortable(true)
+                .setAutoWidth(true);
+
+        grid.setItems(openTasks);
+        section.add(grid);
+        return section;
+    }
+
+    private VerticalLayout createHistorySection(List<HistoryItem> history) {
+        VerticalLayout section = new VerticalLayout();
+        section.setWidthFull();
+        section.setPadding(true);
+        section.setSpacing(true);
+        section.addClassNames(
+                LumoUtility.Background.CONTRAST_5,
+                LumoUtility.BorderRadius.LARGE,
+                LumoUtility.Padding.MEDIUM);
+
+        H3 title = new H3(getTranslation("ui.dashboard.history.title"));
+        title.addClassNames(LumoUtility.Margin.NONE, LumoUtility.FontSize.LARGE);
+        section.add(title);
+
+        Grid<HistoryItem> grid = new Grid<>(HistoryItem.class, false);
+        grid.setWidthFull();
+        grid.setMinHeight("260px");
+        grid.addThemeVariants(GridVariant.LUMO_ROW_STRIPES, GridVariant.LUMO_COLUMN_BORDERS);
+
+        grid.addColumn(item -> formatHistoryType(item.type()))
+                .setHeader(getTranslation("ui.dashboard.history.col.type"))
+                .setSortable(true)
+                .setAutoWidth(true);
+        grid.addColumn(new ComponentRenderer<>(item -> createNavigateButton(item.title(), item.targetRoute())))
+                .setHeader(getTranslation("ui.dashboard.history.col.name"))
+                .setComparator(Comparator.comparing(HistoryItem::title, String.CASE_INSENSITIVE_ORDER))
+                .setSortable(true)
+                .setFlexGrow(1);
+        grid.addColumn(HistoryItem::className)
+                .setHeader(getTranslation("exams.assignments.col.class"))
+                .setSortable(true)
+                .setAutoWidth(true);
+        grid.addColumn(HistoryItem::testTitle)
+                .setHeader(getTranslation("exams.assignments.col.test"))
+                .setSortable(true)
+                .setAutoWidth(true);
+        grid.addColumn(HistoryItem::statusSummary)
+                .setHeader(getTranslation("admin.grid.column.status"))
+                .setSortable(true)
+                .setAutoWidth(true);
+        grid.addColumn(item -> DateFormatter.formatDateTime(item.startedAt(), getLocale()))
+                .setHeader(getTranslation("ui.dashboard.col.started"))
+                .setComparator(Comparator.comparing(HistoryItem::startedAt,
+                        Comparator.nullsLast(Comparator.naturalOrder())))
+                .setSortable(true)
+                .setAutoWidth(true);
+        Grid.Column<HistoryItem> updatedCol = grid
+                .addColumn(item -> DateFormatter.formatDateTime(item.lastModifiedAt(), getLocale()))
+                .setHeader(getTranslation("ui.dashboard.col.updated"))
+                .setComparator(Comparator.comparing(HistoryItem::lastModifiedAt,
+                        Comparator.nullsLast(Comparator.naturalOrder())))
+                .setSortable(true)
+                .setAutoWidth(true);
+
+        grid.setItems(history);
+        grid.sort(List.of(new GridSortOrder<>(updatedCol, SortDirection.DESCENDING)));
+        section.add(grid);
+        return section;
+    }
+
+    private Button renderOpenTaskLink(OpenTaskItem item) {
+        String label = formatOpenTaskText(item);
+        return createNavigateButton(label, item.targetRoute());
+    }
+
+    private Button createNavigateButton(String label, String route) {
+        Button link = new Button(label, VaadinIcon.ARROW_RIGHT.create(),
+                e -> getUI().ifPresent(ui -> ui.navigate(route)));
+        link.addThemeVariants(ButtonVariant.LUMO_TERTIARY_INLINE);
+        return link;
+    }
+
+    private String formatOpenTaskText(OpenTaskItem item) {
+        return switch (item.type()) {
+            case IMPORT_SUBMISSIONS -> getTranslation("ui.dashboard.task.import-submissions",
+                    item.count(), item.title(), item.className());
+            case GRADE_UPLOADED -> getTranslation("ui.dashboard.task.grade-uploaded",
+                    item.count(), item.title(), item.className());
+            case REVIEW_MISSING -> getTranslation("ui.dashboard.task.review-missing",
+                    item.count(), item.title(), item.className());
+            case FIX_ERROR -> getTranslation("ui.dashboard.task.fix-error",
+                    item.count(), item.title(), item.className());
+            case ADD_TEST_TASKS -> getTranslation("ui.dashboard.task.add-test-tasks", item.title());
+            case ADD_STUDENTS -> getTranslation("ui.dashboard.task.add-students", item.className());
+        };
+    }
+
+    private String formatHistoryType(DashboardService.HistoryType type) {
+        return getTranslation("ui.dashboard.history.type." + type.name());
     }
 
     private VerticalLayout createKpiCard(String label, long value) {
@@ -156,12 +289,8 @@ public class DashboardView extends VerticalLayout implements HasDynamicTitle {
         return getTranslation("ui.dashboard.page-title");
     }
 
-    private static boolean isAdmin(Authentication auth) {
-        if (auth == null) {
-            return false;
-        }
-        return auth.getAuthorities().stream()
-                .map(GrantedAuthority::getAuthority)
-                .anyMatch(ROLE_ADMIN::equals);
+    @Override
+    public Locale getLocale() {
+        return super.getLocale();
     }
 }
