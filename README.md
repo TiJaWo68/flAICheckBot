@@ -1,6 +1,13 @@
 # flAICheckBot
 
-Web-Applikation zur KI-gestützten Korrektur und Auswertung von Fremdsprachen-Klassenarbeiten (Nachfolger des Java-Swing/Python-Prototyps [flAICheckBot-poc](https://github.com/TiJaWo68/flAICheckBot-poc)).
+Web-Applikation zur KI-gestützten Korrektur und Auswertung von Klassenarbeiten und Facharbeiten (Nachfolger des Java-Swing/Python-Prototyps [flAICheckBot-poc](https://github.com/TiJaWo68/flAICheckBot-poc)).
+
+## Funktionsumfang
+
+* **Dashboard (OP-Liste & Verlauf):** Zeigt offene Aufgaben (fehlende Abgaben, ausstehende KI-Bewertungen, offene Reviews) mit direkten Fortsetzen-Links sowie eine sortierbare Verlaufstabelle über alle Arbeiten.
+* **Handschrift & digitale Abgaben:** Unterstützung für gescannte Arbeiten (PDF, PNG, JPG inkl. interaktiver Schwärzung) sowie digitale Textabgaben (`.docx`, `.txt`, `.md`) ohne OCR.
+* **Bewertungsbögen & KI-Analyse:** Optionaler Import separater Bewertungsbögen (`.docx`/`.pdf`), Hauptteil-Umfangsprüfung bei definierten Seiten-/Wortvorgaben sowie Batch-Neubewertung bei geänderter Aufgabenstellung.
+* **Korrektur-Review & PDF-Export:** Side-by-Side-Review mit Tab-Ansicht (Transkription/Text & Scan), maximierbaren Textfeldern, Bewertungsbogen-Matrix und druckfertigem PDF-Bericht mit Seitenumbrüchen pro Schüler.
 
 ## Technik-Stack
 
@@ -63,5 +70,6 @@ Bitte diesen Token zur Freischaltung auf /setup eingeben.
 
 ## Weiterführende Dokumentation
 
+* [Korrektur-Workflow, Facharbeiten & Bewertungsbögen](docs/evaluation-workflow.md) — Digitale Textabgaben (`.docx`), Bewertungsbogen-Import, Längenprüfung, Review-UI und PDF-Bericht
 * [Handschrifterkennung (HTR) & Qualitäts-Benchmark](docs/handwriting-recognition.md) — 1:1-Fehlerübernahme, `[unleserlich]`-Annotationen, Metriken (`CER`/`WER`/`Word Accuracy`), Vergleich mit menschlichen Korrektoren und Zielwerte
 * [Betrieb, Remote-Log-Streaming & Datenmigration](docs/operations.md) — Asynchrones Logstash-TCP-Streaming inkl. Failover sowie SQLite-PoC-Migration unter `/admin`
