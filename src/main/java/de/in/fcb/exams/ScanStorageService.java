@@ -89,6 +89,40 @@ public class ScanStorageService {
             throw new IllegalArgumentException("No pages found in upload: " + filename);
         }
 
+        return storeBufferedImages(assignmentId, studentWorkId, startPageNumber, images);
+    }
+
+    /**
+     * Stores pre-rendered PNG byte arrays (for example from a bulk PDF splitter
+     * or simplex-duplex merger) under the student work folder.
+     */
+    public List<String> importRenderedPages(
+            UUID assignmentId,
+            UUID studentWorkId,
+            int startPageNumber,
+            List<byte[]> pngPages) throws IOException {
+        if (assignmentId == null || studentWorkId == null) {
+            throw new IllegalArgumentException("Assignment and student work IDs are required");
+        }
+        if (pngPages == null || pngPages.isEmpty()) {
+            throw new IllegalArgumentException("At least one rendered page is required");
+        }
+        List<BufferedImage> images = new ArrayList<>(pngPages.size());
+        for (byte[] png : pngPages) {
+            BufferedImage image = ImageIO.read(new ByteArrayInputStream(png));
+            if (image == null) {
+                throw new IllegalArgumentException("Invalid rendered PNG page");
+            }
+            images.add(image);
+        }
+        return storeBufferedImages(assignmentId, studentWorkId, startPageNumber, images);
+    }
+
+    private List<String> storeBufferedImages(
+            UUID assignmentId,
+            UUID studentWorkId,
+            int startPageNumber,
+            List<BufferedImage> images) throws IOException {
         Path workDir = storageRoot.resolve(assignmentId.toString()).resolve(studentWorkId.toString()).normalize();
         Files.createDirectories(workDir);
 
