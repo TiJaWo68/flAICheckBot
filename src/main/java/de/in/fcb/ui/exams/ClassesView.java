@@ -21,6 +21,7 @@ import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
 import com.vaadin.flow.component.splitlayout.SplitLayout;
 import com.vaadin.flow.component.textfield.IntegerField;
+import com.vaadin.flow.component.textfield.TextArea;
 import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.data.renderer.ComponentRenderer;
 import com.vaadin.flow.router.HasDynamicTitle;
@@ -50,6 +51,7 @@ public class ClassesView extends VerticalLayout implements HasDynamicTitle {
     private final Span selectedClassLabel = new Span();
     private final Button addStudentButton = new Button();
     private final Button batchStudentsButton = new Button();
+    private final Button pasteStudentsButton = new Button();
 
     private SchoolClass selectedClass;
 
@@ -129,7 +131,15 @@ public class ClassesView extends VerticalLayout implements HasDynamicTitle {
             }
         });
 
-        HorizontalLayout actions = new HorizontalLayout(batchStudentsButton, addStudentButton);
+        pasteStudentsButton.setText(getTranslation("exams.students.button.paste-list"));
+        pasteStudentsButton.setIcon(VaadinIcon.LIST_UL.create());
+        pasteStudentsButton.addClickListener(event -> {
+            if (selectedClass != null) {
+                openPasteListDialog(selectedClass);
+            }
+        });
+
+        HorizontalLayout actions = new HorizontalLayout(pasteStudentsButton, batchStudentsButton, addStudentButton);
         HorizontalLayout header = new HorizontalLayout(title, actions);
         header.setWidthFull();
         header.setDefaultVerticalComponentAlignment(Alignment.CENTER);
@@ -223,6 +233,7 @@ public class ClassesView extends VerticalLayout implements HasDynamicTitle {
         boolean hasClass = selectedClass != null;
         addStudentButton.setEnabled(hasClass);
         batchStudentsButton.setEnabled(hasClass);
+        pasteStudentsButton.setEnabled(hasClass);
         if (!hasClass) {
             selectedClassLabel.setText(getTranslation("exams.students.none-selected"));
             studentGrid.setItems(List.of());
@@ -314,6 +325,43 @@ public class ClassesView extends VerticalLayout implements HasDynamicTitle {
         actions.setJustifyContentMode(JustifyContentMode.END);
 
         dialog.add(form, actions);
+        dialog.open();
+    }
+
+    private void openPasteListDialog(SchoolClass schoolClass) {
+        Dialog dialog = new Dialog();
+        dialog.setHeaderTitle(getTranslation("exams.students.paste.title"));
+        dialog.setWidth("520px");
+
+        TextField prefixField = new TextField(getTranslation("exams.students.batch.prefix"));
+        prefixField.setValue("S");
+
+        TextArea namesArea = new TextArea(getTranslation("exams.students.paste.label"));
+        namesArea.setPlaceholder(getTranslation("exams.students.paste.placeholder"));
+        namesArea.setWidthFull();
+        namesArea.setMinHeight("220px");
+        namesArea.setMaxHeight("400px");
+
+        VerticalLayout content = new VerticalLayout(prefixField, namesArea);
+        content.setPadding(false);
+        content.setSpacing(true);
+
+        Button cancel = new Button(getTranslation("admin.button.cancel"), e -> dialog.close());
+        Button importBtn = new Button(getTranslation("exams.students.paste.import"), e -> {
+            SchoolClassService.ImportStudentsResult result = classService.importStudentsFromList(
+                    schoolClass.getId(), namesArea.getValue(), prefixField.getValue());
+            dialog.close();
+            refreshClasses(schoolClass.getId());
+            Notification.show(getTranslation("exams.students.paste.imported", result.created(), result.skipped()),
+                    3500, Notification.Position.MIDDLE);
+        });
+        importBtn.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+
+        HorizontalLayout actions = new HorizontalLayout(cancel, importBtn);
+        actions.setWidthFull();
+        actions.setJustifyContentMode(JustifyContentMode.END);
+
+        dialog.add(content, actions);
         dialog.open();
     }
 

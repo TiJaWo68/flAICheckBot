@@ -1,6 +1,9 @@
 package de.in.fcb.exams;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
@@ -121,6 +124,117 @@ public class SchoolClassService {
             }
         }
         return created;
+    }
+
+    public record ImportStudentsResult(int created, int skipped) {}
+
+    /**
+     * Imports students from a newline-separated list of names (or optional
+     * {@code externalId;displayAlias} / {@code externalId<TAB>displayAlias} pairs),
+     * auto-assigning sequential pseudonymized external IDs for plain names and
+     * skipping duplicates.
+     */
+    @Transactional
+    public ImportStudentsResult importStudentsFromList(UUID classId, String rawLines, String prefix) {
+        if (classId == null) {
+            throw new IllegalArgumentException("Class ID is required");
+        }
+        if (rawLines == null || rawLines.isBlank()) {
+            return new ImportStudentsResult(0, 0);
+        }
+        String effectivePrefix = (prefix == null || prefix.isBlank()) ? "S" : prefix.trim();
+        List<Student> existing = studentRepository.findBySchoolClassIdOrderByExternalIdAsc(classId);
+        Set<String> usedIds = new HashSet<>();
+        Set<String> usedAliases = new HashSet<>();
+        for (Student s : existing) {
+            if (s.getExternalId() != null) {
+                usedIds.add(s.getExternalId().trim().toLowerCase(Locale.ROOT));
+            }
+            if (s.getDisplayAlias() != null && !s.getDisplayAlias().isBlank()) {
+                usedAliases.add(s.getDisplayAlias().trim().toLowerCase(Locale.ROOT));
+            }
+        }
+
+        int nextIndex = 1;
+        int created = 0;
+        int skipped = 0;
+        for (String line : rawLines.split("\\R")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            String extId = null;
+            String alias = trimmed;
+            int sepIdx = findSeparatorIndex(trimmed);
+            if (sepIdx > 0 && sepIdx < trimmed.length() - 1) {
+                extId = trimmed.substring(0, sepIdx).trim();
+                alias = trimmed.substring(sepIdx + 1).trim();
+            }
+            if (alias.isBlank() && (extId == null || extId.isBlank())) {
+                continue;
+            }
+            if (!alias.isBlank() && usedAliases.contains(alias.toLowerCase(Locale.ROOT))) {
+                skipped++;
+                continue;
+            }
+            if (extId != null && !extId.isBlank()) {
+                if (usedIds.contains(extId.toLowerCase(Locale.ROOT))) {
+                    skipped++;
+                    continue;
+                }
+            } else {
+                while (usedIds.contains((effectivePrefix + String.format("%02d", nextIndex)).toLowerCase(Locale.ROOT))) {
+                    nextIndex++;
+                }
+                extId = effectivePrefix + String.format("%02d", nextIndex);
+                nextIndex++;
+            }
+
+            Student student = new Student();
+            student.setSchoolClassId(classId);
+            student.setExternalId(extId);
+            student.setDisplayAlias(alias.isBlank() ? null : alias);
+            studentRepository.save(student);
+            usedIds.add(extId.toLowerCase(Locale.ROOT));
+            if (!alias.isBlank()) {
+                usedAliases.add(alias.toLowerCase(Locale.ROOT));
+            }
+            created++;
+        }
+        return new ImportStudentsResult(created, skipped);
+    }
+
+    @Transactional
+    public Student createStudentWithNextExternalId(UUID classId, String displayAlias, String prefix) {
+        if (classId == null) {
+            throw new IllegalArgumentException("Class ID is required");
+        }
+        String effectivePrefix = (prefix == null || prefix.isBlank()) ? "S" : prefix.trim();
+        Set<String> usedIds = new HashSet<>();
+        for (Student s : studentRepository.findBySchoolClassIdOrderByExternalIdAsc(classId)) {
+            if (s.getExternalId() != null) {
+                usedIds.add(s.getExternalId().trim().toLowerCase(Locale.ROOT));
+            }
+        }
+        int nextIndex = 1;
+        while (usedIds.contains((effectivePrefix + String.format("%02d", nextIndex)).toLowerCase(Locale.ROOT))) {
+            nextIndex++;
+        }
+        Student student = new Student();
+        student.setSchoolClassId(classId);
+        student.setExternalId(effectivePrefix + String.format("%02d", nextIndex));
+        if (displayAlias != null && !displayAlias.isBlank()) {
+            student.setDisplayAlias(displayAlias.trim());
+        }
+        return studentRepository.save(student);
+    }
+
+    private int findSeparatorIndex(String line) {
+        int tab = line.indexOf('\t');
+        if (tab >= 0) {
+            return tab;
+        }
+        return line.indexOf(';');
     }
 
     @Transactional
