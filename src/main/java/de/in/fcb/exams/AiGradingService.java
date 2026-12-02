@@ -80,11 +80,13 @@ public class AiGradingService {
                 }
                 // Strictly transmit externalId, never displayAlias
                 result = aiClient.gradeStudentWork(
-                        config, test, tasks, rubric, student.getExternalId(), pageBytes);
+                        config, test, tasks, rubric, student.getExternalId(), pageBytes,
+                        assignment.isFeedbackInTargetLanguage());
             } else if (assignmentService.hasTextSubmission(work)) {
                 // Digital text submission (.docx/.txt/.md) — skip OCR and grade text directly
                 result = aiClient.gradeStudentWorkText(
-                        config, test, tasks, rubric, student.getExternalId(), work.getRecognizedText());
+                        config, test, tasks, rubric, student.getExternalId(), work.getRecognizedText(),
+                        assignment.isFeedbackInTargetLanguage());
             } else {
                 throw new IllegalStateException(
                         "No scan pages or digital text uploaded for student " + student.getExternalId());

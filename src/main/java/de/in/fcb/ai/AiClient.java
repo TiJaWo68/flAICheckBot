@@ -21,6 +21,8 @@ import org.springframework.stereotype.Service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import de.in.fcb.exams.LanguageError;
+import de.in.fcb.exams.RedactionBox;
 import de.in.fcb.exams.RubricCriterion;
 import de.in.fcb.exams.RubricDefinition;
 import de.in.fcb.exams.RubricRating;
@@ -155,6 +157,17 @@ public class AiClient {
             RubricDefinition rubric,
             String studentExternalId,
             String submissionText) {
+        return gradeStudentWorkText(config, test, tasks, rubric, studentExternalId, submissionText, false);
+    }
+
+    public GradingResult gradeStudentWorkText(
+            AiConfig config,
+            TestDefinition test,
+            List<TestTask> tasks,
+            RubricDefinition rubric,
+            String studentExternalId,
+            String submissionText,
+            boolean feedbackInTargetLanguage) {
         requireConfigured(config);
         if (test == null) {
             throw new IllegalArgumentException("Test definition is required");
@@ -168,7 +181,7 @@ public class AiClient {
 
         try {
             String requestJson = buildTextGradingRequestJson(
-                    config, test, tasks, rubric, studentExternalId, submissionText);
+                    config, test, tasks, rubric, studentExternalId, submissionText, feedbackInTargetLanguage);
             String rawResponse = sendChatCompletionJson(config, requestJson);
             return parseGradingResponse(rawResponse, tasks, config.normalizedModel());
         } catch (IOException exception) {
@@ -197,6 +210,17 @@ public class AiClient {
             RubricDefinition rubric,
             String studentExternalId,
             List<byte[]> pagePngBytes) {
+        return gradeStudentWork(config, test, tasks, rubric, studentExternalId, pagePngBytes, false);
+    }
+
+    public GradingResult gradeStudentWork(
+            AiConfig config,
+            TestDefinition test,
+            List<TestTask> tasks,
+            RubricDefinition rubric,
+            String studentExternalId,
+            List<byte[]> pagePngBytes,
+            boolean feedbackInTargetLanguage) {
         requireConfigured(config);
         if (test == null) {
             throw new IllegalArgumentException("Test definition is required");
@@ -210,7 +234,7 @@ public class AiClient {
 
         try {
             String requestJson = buildGradingRequestJson(
-                    config, test, tasks, rubric, studentExternalId, pagePngBytes);
+                    config, test, tasks, rubric, studentExternalId, pagePngBytes, feedbackInTargetLanguage);
             String rawResponse = sendChatCompletionJson(config, requestJson);
             return parseGradingResponse(rawResponse, tasks, config.normalizedModel());
         } catch (IOException exception) {
@@ -304,6 +328,123 @@ public class AiClient {
         return buildMultimodalPayload(config, systemPrompt, userText, pagePngBytes, 0.0);
     }
 
+    public record ScanPageHeaderAnalysis(
+            int pageIndex,
+            boolean newExamStart,
+            String detectedStudentName,
+            RedactionBox suggestedNameRedaction) {}
+
+    /**
+     * Inspects scanned exam pages (in batches) to detect where a new student's
+     * exam starts, extract the student's name from the page header, and propose
+     * normalized coordinates for redacting the name before grading.
+     */
+    public List<ScanPageHeaderAnalysis> analyzeScanHeaders(
+            AiConfig config,
+            List<byte[]> pagePngBytes,
+            List<String> knownStudentNames) {
+        requireConfigured(config);
+        if (pagePngBytes == null || pagePngBytes.isEmpty()) {
+            return List.of();
+        }
+        final int batchSize = 12;
+        List<ScanPageHeaderAnalysis> all = new ArrayList<>(pagePngBytes.size());
+        for (int start = 0; start < pagePngBytes.size(); start += batchSize) {
+            int end = Math.min(pagePngBytes.size(), start + batchSize);
+            List<byte[]> slice = pagePngBytes.subList(start, end);
+            try {
+                String requestJson = buildHeaderAnalysisRequestJson(config, slice, start, knownStudentNames);
+                String rawResponse = sendChatCompletionJson(config, requestJson);
+                all.addAll(parseHeaderAnalysisResponse(rawResponse, start, slice.size()));
+            } catch (IOException exception) {
+                throw new IllegalStateException(
+                        "Failed to analyze scan headers: " + exception.getMessage(), exception);
+            }
+        }
+        return all;
+    }
+
+    String buildHeaderAnalysisRequestJson(
+            AiConfig config,
+            List<byte[]> slicePngBytes,
+            int startOffset,
+            List<String> knownStudentNames) throws IOException {
+        String systemPrompt = """
+                You analyze scanned school exam pages in order to split a batch into individual student exams, read the student's name from the page header, and propose a normalized redaction rectangle covering the student's name/personal header.
+                For EACH attached page (0-based index relative to this batch), determine:
+                1. "newExamStart": true if this page clearly starts a new student's exam (e.g. has a name/class/date header, cover sheet, or "Aufgabe 1" / "Name:" at the top; page 0 of the whole document is normally true unless it's clearly a continuation).
+                2. "detectedStudentName": the student's name written in the header (empty string "" if no name is visible or it is a continuation page). If a list of known class students is provided and the handwriting closely matches one of them, prefer that exact spelling.
+                3. "redactionBox": normalized coordinates { "x": 0.0..1.0, "y": 0.0..1.0, "width": 0.0..1.0, "height": 0.0..1.0 } tightly covering the handwritten/printed student name (and optional class/date line) on that page, or null if no personal name is visible. Add a small safety margin around the name so nothing leaks.
+                Return ONLY valid JSON matching this schema:
+                {
+                  "pages": [
+                    {
+                      "pageIndex": 0,
+                      "newExamStart": true,
+                      "detectedStudentName": "Max Mustermann",
+                      "redactionBox": { "x": 0.05, "y": 0.03, "width": 0.45, "height": 0.08 }
+                    }
+                  ]
+                }
+                """;
+        StringBuilder userText = new StringBuilder();
+        userText.append("Pages in this batch: ").append(slicePngBytes.size())
+                .append(" (batch start offset in document: ").append(startOffset).append(").");
+        if (knownStudentNames != null && !knownStudentNames.isEmpty()) {
+            userText.append("\nKnown students in class (for handwriting disambiguation):\n")
+                    .append(String.join("\n", knownStudentNames));
+        }
+        return buildMultimodalPayload(config, systemPrompt, userText.toString(), slicePngBytes, 0.0);
+    }
+
+    List<ScanPageHeaderAnalysis> parseHeaderAnalysisResponse(
+            String rawResponse,
+            int startOffset,
+            int expectedCount) throws IOException {
+        JsonNode root = extractAssistantJson(rawResponse);
+        JsonNode pagesNode = root.path("pages");
+        Map<Integer, ScanPageHeaderAnalysis> byLocalIdx = new LinkedHashMap<>();
+        if (pagesNode.isArray()) {
+            for (JsonNode node : pagesNode) {
+                int localIdx = node.path("pageIndex").asInt(-1);
+                if (localIdx < 0 || localIdx >= expectedCount) {
+                    continue;
+                }
+                boolean newStart = node.path("newExamStart").asBoolean(localIdx == 0 && startOffset == 0);
+                String name = node.path("detectedStudentName").asText("").trim();
+                RedactionBox box = parseRedactionBox(node.path("redactionBox"));
+                byLocalIdx.put(localIdx, new ScanPageHeaderAnalysis(startOffset + localIdx, newStart, name, box));
+            }
+        }
+        List<ScanPageHeaderAnalysis> result = new ArrayList<>(expectedCount);
+        for (int i = 0; i < expectedCount; i++) {
+            ScanPageHeaderAnalysis parsed = byLocalIdx.get(i);
+            if (parsed == null) {
+                parsed = new ScanPageHeaderAnalysis(startOffset + i, i == 0 && startOffset == 0, "", null);
+            }
+            result.add(parsed);
+        }
+        return result;
+    }
+
+    private RedactionBox parseRedactionBox(JsonNode boxNode) {
+        if (boxNode == null || boxNode.isMissingNode() || boxNode.isNull() || !boxNode.isObject()) {
+            return null;
+        }
+        double x = clamp01(boxNode.path("x").asDouble(0.0));
+        double y = clamp01(boxNode.path("y").asDouble(0.0));
+        double w = clamp01(boxNode.path("width").asDouble(0.0));
+        double h = clamp01(boxNode.path("height").asDouble(0.0));
+        if (w <= 0.005 || h <= 0.005) {
+            return null;
+        }
+        return new RedactionBox(x, y, Math.min(w, 1.0 - x), Math.min(h, 1.0 - y));
+    }
+
+    private double clamp01(double value) {
+        return Math.max(0.0, Math.min(1.0, value));
+    }
+
     String buildGradingRequestJson(
             AiConfig config,
             TestDefinition test,
@@ -320,6 +461,18 @@ public class AiClient {
             RubricDefinition rubric,
             String studentExternalId,
             List<byte[]> pagePngBytes) throws IOException {
+        return buildGradingRequestJson(config, test, tasks, rubric, studentExternalId, pagePngBytes, false);
+    }
+
+    String buildGradingRequestJson(
+            AiConfig config,
+            TestDefinition test,
+            List<TestTask> tasks,
+            RubricDefinition rubric,
+            String studentExternalId,
+            List<byte[]> pagePngBytes,
+            boolean feedbackInTargetLanguage) throws IOException {
+        String langDirective = describeFeedbackLanguage(test, feedbackInTargetLanguage);
         String systemPrompt = """
                 You are an experienced, fair foreign-language teacher evaluating a handwritten student exam from scanned page images.
                 Read every handwritten answer carefully across all pages, match each answer to its corresponding task, transcribe it 1:1 verbatim, and grade it against the reference solution and grading hints.
@@ -327,13 +480,22 @@ public class AiClient {
                 - Copy every word, spelling mistake, grammar error, wrong capitalization, and punctuation error 1:1 EXACTLY as written by the student. NEVER autocorrect or improve student errors in the transcription.
                 - Ignore words or letters visibly crossed out / struck through by the student.
                 - If a word is genuinely illegible, do NOT guess or silently correct it — write [unleserlich] at that exact position instead.
-                Give helpful, constructive feedback in German (pointing out grammar, vocabulary, spelling, and content errors in the target foreign language).
+                Give helpful, constructive feedback __LANG__ pointing out grammar, vocabulary, spelling, and content errors.
                 Never award more than maxPoints or less than 0 for any task.
+                Additionally, list EVERY language error found in "recognizedText" inside "languageErrors" using these exact categories and weights:
+                - "orthography" (weight 0.5): spelling errors
+                - "grammar_minor" (weight 0.5): minor grammar errors
+                - "lexis_minor" (weight 0.5): minor lexical/word-choice errors or minor omissions (missing words)
+                - "grammar_major" (weight 1.0): severe grammar errors
+                - "lexis_major" (weight 1.0): severe lexical/word-choice errors or severe omissions (missing words)
+                - "punctuation" (weight 0.0): punctuation errors (highlighted for the teacher, NOT counted in the error quotient)
+                Use the exact erroneous word/short phrase (or adjacent word for an omission/punctuation) as "excerpt", plus "type", "weight", and a brief "correction" written __LANG__.
+                IMPORTANT: Do NOT mention the error quotient (Fehlerquotient) or percentages derived from it in "overallFeedback" or any task's "feedback" — error-quotient metrics are strictly for internal teacher display, never for student feedback.
                 If a Rubric is provided in the prompt, also evaluate every rubric criterion in "rubricRatings" using integer rating 1 (best / left) to scaleSteps (worst / right).
                 Return ONLY valid JSON matching this schema:
                 {
                   "recognizedText": "Complete 1:1 verbatim transcription of the student's work across all pages (preserving all mistakes and [unleserlich] markers)",
-                  "overallFeedback": "Concise overall summary and encouragement in German",
+                  "overallFeedback": "Substantive overall summary and constructive feedback __LANG__",
                   "tasks": [
                     {
                       "position": 1,
@@ -341,19 +503,27 @@ public class AiClient {
                       "recognizedAnswer": "1:1 verbatim transcribed student answer for this task",
                       "awardedPoints": 7.5,
                       "maxPoints": 10.0,
-                      "feedback": "Task-specific grading explanation in German",
-                      "errorAnnotations": "Key grammar/vocabulary/spelling notes or empty string"
+                      "feedback": "Task-specific grading explanation __LANG__",
+                      "errorAnnotations": "Key grammar/vocabulary/spelling notes __LANG__ or empty string"
                     }
                   ],
                   "rubricRatings": [
                     {
                       "code": "1.1",
                       "rating": 2,
-                      "comment": "Brief German justification"
+                      "comment": "Brief justification __LANG__"
+                    }
+                  ],
+                  "languageErrors": [
+                    {
+                      "excerpt": "exact erroneous word or short phrase from recognizedText",
+                      "type": "orthography",
+                      "weight": 0.5,
+                      "correction": "brief correction __LANG__"
                     }
                   ]
                 }
-                """;
+                """.replace("__LANG__", langDirective);
 
         List<Map<String, Object>> taskSpecs = buildTaskSpecs(tasks);
 
@@ -384,6 +554,19 @@ public class AiClient {
             RubricDefinition rubric,
             String studentExternalId,
             String submissionText) throws IOException {
+        return buildTextGradingRequestJson(
+                config, test, tasks, rubric, studentExternalId, submissionText, false);
+    }
+
+    String buildTextGradingRequestJson(
+            AiConfig config,
+            TestDefinition test,
+            List<TestTask> tasks,
+            RubricDefinition rubric,
+            String studentExternalId,
+            String submissionText,
+            boolean feedbackInTargetLanguage) throws IOException {
+        String langDirective = describeFeedbackLanguage(test, feedbackInTargetLanguage);
         String systemPrompt = """
                 You are an experienced, fair teacher evaluating a digitally submitted student paper / Facharbeit.
                 No OCR is required because the full digital text is provided directly.
@@ -395,12 +578,15 @@ public class AiClient {
                 - ONLY when a target page/word count is specified and the body text falls noticeably BELOW the minimum or noticeably ABOVE the maximum: apply a proportional point deduction corresponding to the deviation (e.g., if ~20-30% of the minimum required body length is missing, reduce the achievable score by roughly 20-30% rather than a token 5% deduction, and lower any related scope/form rubric criterion accordingly) and note this in a SINGLE brief sentence (no multi-sentence length commentary). If no length requirement is defined, do not penalize or comment on length.
                 - Keep "recognizedText" as an empty string "" (the digital text is already stored).
                 - In "recognizedAnswer", quote or summarize the relevant section(s) of the student's paper for each task.
-                - Provide substantive, in-depth, evidence-based feedback in German — NEVER thin or generic summaries. Thoroughly evaluate the research question/thesis, depth of analysis vs. mere description, line of argumentation, factual precision, logical coherence, use of evidence/sources, and critical reflection, referencing concrete chapters, arguments, and gaps from the student's paper. Never award more than maxPoints or less than 0 for any task.
+                - Provide substantive, in-depth, evidence-based feedback __LANG__ — NEVER thin or generic summaries. Thoroughly evaluate the research question/thesis, depth of analysis vs. mere description, line of argumentation, factual precision, logical coherence, use of evidence/sources, and critical reflection, referencing concrete chapters, arguments, and gaps from the student's paper. Never award more than maxPoints or less than 0 for any task.
+                - Additionally, list EVERY language error found in the student's text inside "languageErrors" using these exact categories and weights:
+                  "orthography" (0.5), "grammar_minor" (0.5), "lexis_minor" (0.5, including minor missing-word omissions), "grammar_major" (1.0), "lexis_major" (1.0, including severe missing-word omissions), "punctuation" (0.0, highlighted only, not counted). Use the exact erroneous word/short phrase as "excerpt", plus "type", "weight", and a brief "correction" written __LANG__.
+                - IMPORTANT: Do NOT mention the error quotient (Fehlerquotient) or percentages derived from it in "overallFeedback" or any task's "feedback" — error-quotient metrics are strictly for internal teacher display, never for student feedback.
                 - If a Rubric is provided in the prompt, ALSO evaluate EVERY rubric criterion in "rubricRatings" using integer rating 1 (best / left) to scaleSteps (worst / right).
                 Return ONLY valid JSON matching this schema:
                 {
                   "recognizedText": "",
-                  "overallFeedback": "Substantive, constructive overall evaluation in German (strengths, content/methodological weaknesses, concrete next steps)",
+                  "overallFeedback": "Substantive, constructive overall evaluation __LANG__ (strengths, content/methodological weaknesses, concrete next steps)",
                   "tasks": [
                     {
                       "position": 1,
@@ -408,19 +594,27 @@ public class AiClient {
                       "recognizedAnswer": "Relevant excerpt or brief reference from the paper",
                       "awardedPoints": 7.5,
                       "maxPoints": 10.0,
-                      "feedback": "Detailed, criterion-referenced content and argumentation analysis in German citing specific strengths and gaps from the paper",
-                      "errorAnnotations": "Concrete language, citation, structure, or factual notes with examples, or empty string"
+                      "feedback": "Detailed, criterion-referenced content and argumentation analysis __LANG__ citing specific strengths and gaps from the paper",
+                      "errorAnnotations": "Concrete language, citation, structure, or factual notes __LANG__, or empty string"
                     }
                   ],
                   "rubricRatings": [
                     {
                       "code": "1.1",
                       "rating": 2,
-                      "comment": "Brief German justification"
+                      "comment": "Brief justification __LANG__"
+                    }
+                  ],
+                  "languageErrors": [
+                    {
+                      "excerpt": "exact erroneous word or short phrase from recognizedText",
+                      "type": "orthography",
+                      "weight": 0.5,
+                      "correction": "brief correction __LANG__"
                     }
                   ]
                 }
-                """;
+                """.replace("__LANG__", langDirective);
 
         List<Map<String, Object>> taskSpecs = buildTaskSpecs(tasks);
         StringBuilder userText = new StringBuilder();
@@ -533,6 +727,19 @@ public class AiClient {
             return 0;
         }
         return text.trim().split("\\s+").length;
+    }
+
+    private String describeFeedbackLanguage(TestDefinition test, boolean feedbackInTargetLanguage) {
+        if (!feedbackInTargetLanguage || test == null || test.getForeignLanguage() == null) {
+            return "in German";
+        }
+        return switch (test.getForeignLanguage()) {
+            case EN -> "EXCLUSIVELY in English (NEVER in German)";
+            case FR -> "EXCLUSIVELY in French (NEVER in German)";
+            case ES -> "EXCLUSIVELY in Spanish (NEVER in German)";
+            case DE -> "in German";
+            default -> "EXCLUSIVELY in " + test.getForeignLanguage().name() + " (NEVER in German)";
+        };
     }
 
     private void appendRubricPrompt(StringBuilder userText, RubricDefinition rubric) throws IOException {
@@ -699,7 +906,27 @@ public class AiClient {
                 promptTokens,
                 completionTokens,
                 modelUsed,
-                List.copyOf(rubricRatings));
+                List.copyOf(rubricRatings),
+                parseLanguageErrors(parsed.path("languageErrors")));
+    }
+
+    private List<LanguageError> parseLanguageErrors(JsonNode errorsNode) {
+        List<LanguageError> result = new ArrayList<>();
+        if (errorsNode != null && errorsNode.isArray()) {
+            for (JsonNode entry : errorsNode) {
+                String excerpt = entry.path("excerpt").asText("").trim();
+                if (excerpt.isEmpty()) {
+                    continue;
+                }
+                String type = entry.path("type").asText("orthography").trim();
+                String correction = entry.path("correction").asText("").trim();
+                Double weight = entry.hasNonNull("weight")
+                        ? entry.get("weight").asDouble()
+                        : LanguageError.defaultWeightForType(type);
+                result.add(new LanguageError(excerpt, type, correction, weight));
+            }
+        }
+        return List.copyOf(result);
     }
 
     RubricDefinition parseExtractedRubricResponse(String rawResponse) throws IOException {

@@ -73,6 +73,13 @@ public class AssignmentService {
     }
 
     @Transactional
+    public Assignment setFeedbackInTargetLanguage(UUID assignmentId, boolean feedbackInTargetLanguage) {
+        Assignment assignment = findAssignment(assignmentId);
+        assignment.setFeedbackInTargetLanguage(feedbackInTargetLanguage);
+        return assignmentRepository.save(assignment);
+    }
+
+    @Transactional
     public Assignment createAssignment(String title, UUID schoolClassId, UUID testDefinitionId, LocalDate examDate) {
         String trimmedTitle = title == null ? "" : title.trim();
         if (trimmedTitle.isBlank()) {
@@ -128,6 +135,24 @@ public class AssignmentService {
                 .orElseThrow(() -> new IllegalArgumentException("Student work not found: " + studentWorkId));
     }
 
+    @Transactional
+    public StudentWork ensureStudentWork(UUID assignmentId, UUID studentId) {
+        return studentWorkRepository.findByAssignmentIdAndStudentId(assignmentId, studentId)
+                .orElseGet(() -> {
+                    Assignment assignment = findAssignment(assignmentId);
+                    BigDecimal maxPoints = testTaskRepository
+                            .findByTestDefinitionIdOrderByPositionAsc(assignment.getTestDefinitionId()).stream()
+                            .map(TestTask::getMaxPoints)
+                            .reduce(BigDecimal.ZERO, BigDecimal::add);
+                    StudentWork work = new StudentWork();
+                    work.setAssignmentId(assignmentId);
+                    work.setStudentId(studentId);
+                    work.setStatus(StudentWorkStatus.NEW);
+                    work.setMaxPoints(maxPoints);
+                    return studentWorkRepository.save(work);
+                });
+    }
+
     @Transactional(readOnly = true)
     public List<StudentWorkPage> findPages(UUID studentWorkId) {
         return pageRepository.findByStudentWorkIdOrderByPageNumberAsc(studentWorkId);
@@ -146,12 +171,39 @@ public class AssignmentService {
 
         List<String> storedPaths = scanStorageService.importUpload(
                 work.getAssignmentId(), studentWorkId, nextPageNum, filename, bytes);
+        return saveStoredPagePaths(work, nextPageNum, storedPaths);
+    }
 
+    /**
+     * Stores pre-rendered PNG pages on a {@link StudentWork} and optionally applies
+     * an initial {@link RedactionBox} (e.g. AI-detected student name header) to page 1.
+     */
+    @Transactional
+    public List<StudentWorkPage> uploadRenderedPages(
+            UUID studentWorkId,
+            List<byte[]> pngPages,
+            RedactionBox firstPageRedaction) throws IOException {
+        StudentWork work = findWork(studentWorkId);
+        List<StudentWorkPage> existing = pageRepository.findByStudentWorkIdOrderByPageNumberAsc(studentWorkId);
+        int nextPageNum = existing.isEmpty() ? 1 : existing.get(existing.size() - 1).getPageNumber() + 1;
+
+        List<String> storedPaths = scanStorageService.importRenderedPages(
+                work.getAssignmentId(), studentWorkId, nextPageNum, pngPages);
+        List<StudentWorkPage> created = saveStoredPagePaths(work, nextPageNum, storedPaths);
+        if (firstPageRedaction != null && !created.isEmpty()) {
+            redactPage(created.get(0).getId(),
+                    firstPageRedaction.x(), firstPageRedaction.y(),
+                    firstPageRedaction.width(), firstPageRedaction.height());
+        }
+        return created;
+    }
+
+    private List<StudentWorkPage> saveStoredPagePaths(StudentWork work, int startPageNum, List<String> storedPaths) {
         List<StudentWorkPage> created = new ArrayList<>(storedPaths.size());
-        int pageNum = nextPageNum;
+        int pageNum = startPageNum;
         for (String path : storedPaths) {
             StudentWorkPage page = new StudentWorkPage();
-            page.setStudentWorkId(studentWorkId);
+            page.setStudentWorkId(work.getId());
             page.setPageNumber(pageNum++);
             page.setStoragePath(path);
             page.setMimeType("image/png");
@@ -313,6 +365,7 @@ public class AssignmentService {
         if (result.rubricRatings() != null && !result.rubricRatings().isEmpty()) {
             work.setRubricRatingsJson(RubricJsonCodec.serializeRatings(result.rubricRatings()));
         }
+        work.setLanguageErrorsJson(LanguageErrorMetrics.serializeErrors(result.languageErrors()));
         work.setStatus(StudentWorkStatus.AI_GRADED);
         return studentWorkRepository.save(work);
     }

@@ -185,6 +185,29 @@ class AiClientGradingTest {
     }
 
     @Test
+    void parsesScanHeaderAnalysisWithRedactionBox() throws Exception {
+        String rawResponse = """
+                {
+                  "choices": [
+                    {
+                      "message": {
+                        "content": "{\\"pages\\":[{\\"pageIndex\\":0,\\"newExamStart\\":true,\\"detectedStudentName\\":\\"Max Mustermann\\",\\"redactionBox\\":{\\"x\\":0.05,\\"y\\":0.03,\\"width\\":0.4,\\"height\\":0.08}},{\\"pageIndex\\":1,\\"newExamStart\\":false,\\"detectedStudentName\\":\\"\\",\\"redactionBox\\":null}]}"
+                      }
+                    }
+                  ]
+                }
+                """;
+        List<AiClient.ScanPageHeaderAnalysis> parsed = aiClient.parseHeaderAnalysisResponse(rawResponse, 0, 2);
+        assertThat(parsed).hasSize(2);
+        assertThat(parsed.get(0).newExamStart()).isTrue();
+        assertThat(parsed.get(0).detectedStudentName()).isEqualTo("Max Mustermann");
+        assertThat(parsed.get(0).suggestedNameRedaction()).isNotNull();
+        assertThat(parsed.get(0).suggestedNameRedaction().x()).isEqualTo(0.05);
+        assertThat(parsed.get(1).newExamStart()).isFalse();
+        assertThat(parsed.get(1).suggestedNameRedaction()).isNull();
+    }
+
+    @Test
     void parsesExtractedRubricAndRubricRatingsInGradingResponse() throws Exception {
         String rubricJson = """
                 {
@@ -208,7 +231,7 @@ class AiClientGradingTest {
                   "choices": [
                     {
                       "message": {
-                        "content": "{\\"recognizedText\\":\\"\\",\\"overallFeedback\\":\\"Gut.\\",\\"tasks\\":[{\\"position\\":1,\\"taskTitle\\":\\"Inhalt\\",\\"recognizedAnswer\\":\\"Text\\",\\"awardedPoints\\":16,\\"maxPoints\\":20,\\"feedback\\":\\"Gut\\",\\"errorAnnotations\\":\\"\\"}],\\"rubricRatings\\":[{\\"code\\":\\"1.1\\",\\"rating\\":2,\\"comment\\":\\"Klarer roter Faden\\"}]}"
+                        "content": "{\\"recognizedText\\":\\"He go to schol.\\",\\"overallFeedback\\":\\"Gut.\\",\\"tasks\\":[{\\"position\\":1,\\"taskTitle\\":\\"Inhalt\\",\\"recognizedAnswer\\":\\"Text\\",\\"awardedPoints\\":16,\\"maxPoints\\":20,\\"feedback\\":\\"Gut\\",\\"errorAnnotations\\":\\"\\"}],\\"rubricRatings\\":[{\\"code\\":\\"1.1\\",\\"rating\\":2,\\"comment\\":\\"Klarer roter Faden\\"}],\\"languageErrors\\":[{\\"excerpt\\":\\"schol\\",\\"type\\":\\"orthography\\",\\"correction\\":\\"school\\"}]}"
                       }
                     }
                   ]

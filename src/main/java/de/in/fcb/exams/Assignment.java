@@ -34,6 +34,9 @@ public class Assignment {
     @Column(name = "exam_date", nullable = false)
     private LocalDate examDate = LocalDate.now();
 
+    @Column(name = "feedback_in_target_language", nullable = false)
+    private boolean feedbackInTargetLanguage = false;
+
     @Column(name = "created_at", nullable = false, insertable = false, updatable = false)
     private OffsetDateTime createdAt;
 
@@ -75,6 +78,14 @@ public class Assignment {
 
     public void setExamDate(LocalDate examDate) {
         this.examDate = examDate;
+    }
+
+    public boolean isFeedbackInTargetLanguage() {
+        return feedbackInTargetLanguage;
+    }
+
+    public void setFeedbackInTargetLanguage(boolean feedbackInTargetLanguage) {
+        this.feedbackInTargetLanguage = feedbackInTargetLanguage;
     }
 
     public OffsetDateTime getCreatedAt() {

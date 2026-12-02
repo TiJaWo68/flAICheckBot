@@ -49,6 +49,9 @@ public class StudentWork {
     @Column(name = "rubric_ratings_json", columnDefinition = "text")
     private String rubricRatingsJson;
 
+    @Column(name = "language_errors_json", columnDefinition = "text")
+    private String languageErrorsJson;
+
     @Column(name = "achieved_points", nullable = false, precision = 6, scale = 2)
     private BigDecimal achievedPoints = BigDecimal.ZERO;
 
@@ -135,6 +138,14 @@ public class StudentWork {
 
     public void setRubricRatingsJson(String rubricRatingsJson) {
         this.rubricRatingsJson = rubricRatingsJson;
+    }
+
+    public String getLanguageErrorsJson() {
+        return languageErrorsJson;
+    }
+
+    public void setLanguageErrorsJson(String languageErrorsJson) {
+        this.languageErrorsJson = languageErrorsJson;
     }
 
     public BigDecimal getAchievedPoints() {

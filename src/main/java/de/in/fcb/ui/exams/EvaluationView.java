@@ -13,6 +13,7 @@ import java.util.stream.Collectors;
 import com.vaadin.flow.component.UI;
 import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.button.ButtonVariant;
+import com.vaadin.flow.component.checkbox.Checkbox;
 import com.vaadin.flow.component.combobox.ComboBox;
 import com.vaadin.flow.component.grid.Grid;
 import com.vaadin.flow.component.grid.GridVariant;
@@ -38,6 +39,7 @@ import de.in.fcb.exams.Assignment;
 import de.in.fcb.exams.AssignmentExportService;
 import de.in.fcb.exams.AssignmentService;
 import de.in.fcb.exams.BatchGradingRunner;
+import de.in.fcb.exams.BulkScanImportService;
 import de.in.fcb.exams.RubricJsonCodec;
 import de.in.fcb.exams.ScanStorageService;
 import de.in.fcb.exams.SchoolClass;
@@ -74,6 +76,8 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
     private final ComboBox<StudentWorkStatus> statusFilter = new ComboBox<>();
     private final Button batchGradeButton = new Button();
     private final Button regradeAllButton = new Button();
+    private final Button bulkImportButton = new Button();
+    private final Checkbox feedbackTargetLangCheckbox = new Checkbox();
     private final Span missingTasksBanner = new Span();
     private final ProgressBar batchProgressBar = new ProgressBar();
     private final Span batchProgressLabel = new Span();
@@ -81,6 +85,7 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
 
     private final ScanRedactionDialog scanDialog;
     private final ReviewDialog reviewDialog;
+    private final BulkScanImportDialog bulkImportDialog;
 
     private Assignment assignment;
     private SchoolClass schoolClass;
@@ -95,7 +100,8 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
             TestDefinitionService testService,
             ScanStorageService scanStorageService,
             BatchGradingRunner batchGradingRunner,
-            AssignmentExportService exportService) {
+            AssignmentExportService exportService,
+            BulkScanImportService bulkImportService) {
         this.assignmentService = assignmentService;
         this.classService = classService;
         this.testService = testService;
@@ -105,6 +111,7 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
 
         this.scanDialog = new ScanRedactionDialog(assignmentService, scanStorageService);
         this.reviewDialog = new ReviewDialog(assignmentService, scanStorageService);
+        this.bulkImportDialog = new BulkScanImportDialog(bulkImportService);
 
         setSizeFull();
         setPadding(true);
@@ -133,6 +140,11 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
             titleHeading.setText(assignment.getTitle());
             subtitleSpan.setText(schoolClass.getName() + " · " + testDefinition.getTitle()
                     + " · " + assignment.getExamDate());
+            feedbackTargetLangCheckbox.setValue(assignment.isFeedbackInTargetLanguage());
+            boolean showTargetLangOption = testDefinition != null
+                    && testDefinition.getForeignLanguage() != null
+                    && testDefinition.getForeignLanguage() != de.in.fcb.exams.ForeignLanguage.DE;
+            feedbackTargetLangCheckbox.setVisible(showTargetLangOption);
             refresh();
         } catch (Exception ex) {
             Notification.show(ex.getMessage(), 4000, Notification.Position.MIDDLE);
@@ -183,13 +195,33 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         regradeAllButton.addThemeVariants(ButtonVariant.LUMO_CONTRAST);
         regradeAllButton.addClickListener(e -> runBatchGrading(true));
 
+        bulkImportButton.setText(getTranslation("exams.evaluation.button.bulk-import"));
+        bulkImportButton.setIcon(VaadinIcon.UPLOAD.create());
+        bulkImportButton.addClickListener(e -> {
+            if (assignment != null) {
+                bulkImportDialog.openForAssignment(assignment.getId(), this::refresh);
+            }
+        });
+
+        feedbackTargetLangCheckbox.setLabel(getTranslation("exams.evaluation.option.target-lang"));
+        feedbackTargetLangCheckbox.addValueChangeListener(e -> {
+            if (!e.isFromClient() || assignment == null) {
+                return;
+            }
+            assignment = assignmentService.setFeedbackInTargetLanguage(
+                    assignment.getId(), Boolean.TRUE.equals(e.getValue()));
+            Notification.show(getTranslation("exams.evaluation.option.target-lang.saved"),
+                    4500, Notification.Position.MIDDLE);
+        });
+
         Anchor pdfAnchor = createExportAnchor("flaicheckbot-bericht", "pdf", "application/pdf",
                 getTranslation("exams.evaluation.button.export-pdf"), VaadinIcon.FILE_TEXT, true);
         Anchor csvAnchor = createExportAnchor("flaicheckbot-noten", "csv", "text/csv; charset=utf-8",
                 getTranslation("exams.evaluation.button.export-csv"), VaadinIcon.TABLE, false);
 
         HorizontalLayout bar = new HorizontalLayout(
-                statusFilter, batchGradeButton, regradeAllButton, pdfAnchor, csvAnchor);
+                statusFilter, bulkImportButton, batchGradeButton, regradeAllButton,
+                feedbackTargetLangCheckbox, pdfAnchor, csvAnchor);
         bar.setWidthFull();
         bar.setDefaultVerticalComponentAlignment(Alignment.CENTER);
         bar.getStyle().set("flex-wrap", "wrap");
@@ -216,8 +248,11 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
             boolean isPdf) {
         DownloadHandler handler = DownloadHandler.fromInputStream(event -> {
             byte[] bytes = generateExportBytes(isPdf);
+            String effectivePrefix = isPdf
+                    ? AssignmentExportService.pdfFilePrefix(assignment, testDefinition)
+                    : basePrefix;
             String fileName = AssignmentExportService.buildExportFileName(
-                    basePrefix, assignment, schoolClass, LocalDateTime.now(), extension);
+                    effectivePrefix, assignment, schoolClass, LocalDateTime.now(), extension);
             return new DownloadResponse(new ByteArrayInputStream(bytes), fileName, contentType, bytes.length);
         });
         Anchor anchor = new Anchor(handler, "");

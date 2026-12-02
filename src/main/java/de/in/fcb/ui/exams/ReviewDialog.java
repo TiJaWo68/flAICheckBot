@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import com.vaadin.flow.component.Component;
@@ -32,6 +33,9 @@ import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.theme.lumo.LumoUtility;
 
 import de.in.fcb.exams.AssignmentService;
+import de.in.fcb.exams.LanguageError;
+import de.in.fcb.exams.LanguageErrorMetrics;
+import de.in.fcb.exams.LanguageErrorMetrics.QuotientSummary;
 import de.in.fcb.exams.RubricCriterion;
 import de.in.fcb.exams.RubricDefinition;
 import de.in.fcb.exams.RubricJsonCodec;
@@ -69,6 +73,13 @@ public class ReviewDialog extends Dialog {
     private final Span totalScoreBadge = new Span();
     private final Span tokenInfo = new Span();
     private final TextArea recognizedTextArea = new TextArea();
+    private final Div highlightedTextDiv = new Div();
+    private final Span quotientInfoSpan = new Span();
+    private final Span languageCorrectnessBadge = new Span();
+    private final Button toggleEditTranscriptionBtn = new Button();
+    private boolean editingTranscription = false;
+    private List<LanguageError> currentLanguageErrors = List.of();
+    private String activeAnswerExcerpt = null;
     private final VerticalLayout taskCardsContainer = new VerticalLayout();
     private final VerticalLayout rubricContainer = new VerticalLayout();
     private final TextArea overallFeedbackArea = new TextArea();
@@ -138,8 +149,12 @@ public class ReviewDialog extends Dialog {
                 ? work.getModelUsed() + " · " + (work.getPromptTokens() + work.getCompletionTokens()) + " Tokens"
                 : "");
 
+        this.currentLanguageErrors = LanguageErrorMetrics.parseErrors(work.getLanguageErrorsJson());
+        this.editingTranscription = false;
+        this.activeAnswerExcerpt = null;
         recognizedTextArea.setValue(work.getRecognizedText() != null ? work.getRecognizedText() : "");
         overallFeedbackArea.setValue(work.getOverallFeedback() != null ? work.getOverallFeedback() : "");
+        refreshTranscriptionHighlightAndQuotient();
 
         populateTaskRows(work, definedTasks);
         populateRubricRows(work, rubric);
@@ -152,19 +167,42 @@ public class ReviewDialog extends Dialog {
 
         recognizedTextArea.setSizeFull();
         recognizedTextArea.getStyle().set("min-height", "0");
+        recognizedTextArea.setVisible(false);
+
+        highlightedTextDiv.setSizeFull();
+        highlightedTextDiv.getStyle()
+                .set("min-height", "0")
+                .set("overflow-y", "auto")
+                .set("padding", "var(--lumo-space-s)")
+                .set("border", "1px solid var(--lumo-contrast-20pct)")
+                .set("border-radius", "var(--lumo-border-radius-m)")
+                .set("line-height", "1.6")
+                .set("font-size", "var(--lumo-font-size-s)");
+
+        quotientInfoSpan.addClassNames(LumoUtility.FontSize.XSMALL, LumoUtility.TextColor.SECONDARY);
+        languageCorrectnessBadge.getElement().getThemeList().add("badge pill small");
+
+        toggleEditTranscriptionBtn.setIcon(VaadinIcon.EDIT.create());
+        toggleEditTranscriptionBtn.addThemeVariants(ButtonVariant.LUMO_TERTIARY_INLINE);
+        toggleEditTranscriptionBtn.addClickListener(e -> {
+            editingTranscription = !editingTranscription;
+            applyTranscriptionMode();
+        });
 
         Button expandTranscriptionBtn = createExpandButton(
                 recognizedTextArea, getTranslation("exams.review.field.recognized-text"));
-        HorizontalLayout transcriptionToolbar = new HorizontalLayout(expandTranscriptionBtn);
-        transcriptionToolbar.setWidthFull();
-        transcriptionToolbar.setJustifyContentMode(JustifyContentMode.END);
-        transcriptionToolbar.setPadding(false);
+        HorizontalLayout quotientBar = new HorizontalLayout(
+                quotientInfoSpan, languageCorrectnessBadge, toggleEditTranscriptionBtn, expandTranscriptionBtn);
+        quotientBar.setWidthFull();
+        quotientBar.setDefaultVerticalComponentAlignment(Alignment.CENTER);
+        quotientBar.getStyle().set("flex-wrap", "wrap");
+        quotientBar.expand(quotientInfoSpan);
 
-        VerticalLayout transcriptionPane = new VerticalLayout(transcriptionToolbar, recognizedTextArea);
+        VerticalLayout transcriptionPane = new VerticalLayout(quotientBar, highlightedTextDiv, recognizedTextArea);
         transcriptionPane.setSizeFull();
         transcriptionPane.setPadding(true);
-        transcriptionPane.setSpacing(false);
-        transcriptionPane.expand(recognizedTextArea);
+        transcriptionPane.setSpacing(true);
+        transcriptionPane.expand(highlightedTextDiv, recognizedTextArea);
 
         scanPane = createScanViewerPane();
         transcriptionTab = leftTabSheet.add(getTranslation("exams.review.tab.transcription"), transcriptionPane);
@@ -172,8 +210,76 @@ public class ReviewDialog extends Dialog {
         return leftTabSheet;
     }
 
+    private void refreshTranscriptionHighlightAndQuotient() {
+        String text = recognizedTextArea.getValue();
+        QuotientSummary summary = LanguageErrorMetrics.compute(text, currentLanguageErrors);
+        quotientInfoSpan.setText(getTranslation("exams.review.quotient.summary",
+                summary.wordCount(),
+                String.format(Locale.GERMANY, "%.1f", summary.weightedErrorSum()),
+                summary.markedCount(),
+                String.format(Locale.GERMANY, "%.2f", summary.errorQuotient())));
+        languageCorrectnessBadge.setText(getTranslation("exams.review.quotient.correctness",
+                summary.languageCorrectnessPercent()));
+        languageCorrectnessBadge.getElement().getThemeList().removeAll(List.of("success", "contrast", "error"));
+        if (summary.errorQuotient() <= 2.0) {
+            languageCorrectnessBadge.getElement().getThemeList().add("success");
+        } else if (summary.errorQuotient() <= 6.0) {
+            languageCorrectnessBadge.getElement().getThemeList().add("contrast");
+        } else {
+            languageCorrectnessBadge.getElement().getThemeList().add("error");
+        }
+        String html = LanguageErrorMetrics.renderHighlightedHtml(
+                text, currentLanguageErrors, activeAnswerExcerpt);
+        highlightedTextDiv.getElement().setProperty("innerHTML",
+                html.isEmpty() ? "<span style=\"color:var(--lumo-secondary-text-color)\">-</span>" : html);
+        applyTranscriptionMode();
+    }
+
+    private void applyTranscriptionMode() {
+        boolean canEdit = !recognizedTextArea.isReadOnly();
+        toggleEditTranscriptionBtn.setVisible(canEdit);
+        if (!canEdit) {
+            editingTranscription = false;
+        }
+        highlightedTextDiv.setVisible(!editingTranscription);
+        recognizedTextArea.setVisible(editingTranscription);
+        toggleEditTranscriptionBtn.setText(getTranslation(editingTranscription
+                ? "exams.review.button.show-highlights"
+                : "exams.review.button.edit-text"));
+        if (!editingTranscription) {
+            String html = LanguageErrorMetrics.renderHighlightedHtml(
+                    recognizedTextArea.getValue(), currentLanguageErrors, activeAnswerExcerpt);
+            highlightedTextDiv.getElement().setProperty("innerHTML",
+                    html.isEmpty() ? "<span style=\"color:var(--lumo-secondary-text-color)\">-</span>" : html);
+        }
+    }
+
+    private void toggleHighlightAnswer(TaskEditorRow row) {
+        String excerpt = row.recognizedAnswer;
+        if (excerpt == null || excerpt.isBlank()) {
+            return;
+        }
+        if (excerpt.equals(activeAnswerExcerpt)) {
+            activeAnswerExcerpt = null;
+        } else {
+            activeAnswerExcerpt = excerpt;
+            editingTranscription = false;
+            leftTabSheet.setSelectedTab(transcriptionTab);
+        }
+        applyTranscriptionMode();
+        for (TaskEditorRow r : taskEditorRows) {
+            r.updateHighlightButtonStyle(activeAnswerExcerpt != null && activeAnswerExcerpt.equals(r.recognizedAnswer));
+        }
+        if (activeAnswerExcerpt != null) {
+            highlightedTextDiv.getElement().executeJs(
+                    "const el = this.querySelector('#active-answer-highlight');"
+                            + "if (el) el.scrollIntoView({behavior:'smooth', block:'center'});");
+        }
+    }
+
     private void updateLeftTabs(boolean hasScanPages) {
         recognizedTextArea.setReadOnly(!hasScanPages);
+        applyTranscriptionMode();
         if (hasScanPages) {
             if (scanTab == null) {
                 scanTab = leftTabSheet.add(getTranslation("exams.review.tab.scan"), scanPane);
@@ -492,7 +598,8 @@ public class ReviewDialog extends Dialog {
         private final int position;
         private final String taskTitle;
         private final BigDecimal maxPoints;
-        private final TextArea answerArea = new TextArea();
+        private final String recognizedAnswer;
+        private final Button highlightInTextBtn = new Button();
         private final BigDecimalField pointsField = new BigDecimalField();
         private final TextArea feedbackArea = new TextArea();
         private final TextField annotationsField = new TextField();
@@ -502,6 +609,7 @@ public class ReviewDialog extends Dialog {
             this.position = eval.position();
             this.taskTitle = eval.taskTitle();
             this.maxPoints = eval.maxPoints() != null ? eval.maxPoints() : BigDecimal.TEN;
+            this.recognizedAnswer = eval.recognizedAnswer() != null ? eval.recognizedAnswer() : "";
 
             card.setWidthFull();
             card.setPadding(true);
@@ -514,19 +622,22 @@ public class ReviewDialog extends Dialog {
             H4 title = new H4(position + ". " + taskTitle);
             title.addClassNames(LumoUtility.Margin.NONE, LumoUtility.FontSize.MEDIUM);
 
+            highlightInTextBtn.setIcon(VaadinIcon.EYE.create());
+            highlightInTextBtn.setText(getTranslation("exams.review.button.highlight-answer"));
+            highlightInTextBtn.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_TERTIARY);
+            highlightInTextBtn.setEnabled(!recognizedAnswer.isBlank());
+            highlightInTextBtn.addClickListener(e -> toggleHighlightAnswer(this));
+
             pointsField.setLabel(getTranslation("exams.review.field.points"));
             pointsField.setValue(eval.awardedPoints() != null ? eval.awardedPoints() : BigDecimal.ZERO);
             pointsField.setSuffixComponent(new Span("/ " + maxPoints.stripTrailingZeros().toPlainString()));
             pointsField.setWidth("170px");
             pointsField.addValueChangeListener(e -> onScoreChange.run());
 
-            HorizontalLayout top = new HorizontalLayout(title, pointsField);
+            HorizontalLayout top = new HorizontalLayout(title, highlightInTextBtn, pointsField);
             top.setWidthFull();
             top.setDefaultVerticalComponentAlignment(Alignment.CENTER);
             top.expand(title);
-
-            answerArea.setValue(eval.recognizedAnswer() != null ? eval.recognizedAnswer() : "");
-            answerArea.setMinHeight("75px");
 
             feedbackArea.setValue(eval.feedback() != null ? eval.feedback() : "");
             feedbackArea.setMinHeight("95px");
@@ -537,9 +648,15 @@ public class ReviewDialog extends Dialog {
 
             card.add(
                     top,
-                    wrapExpandableTextArea(answerArea, getTranslation("exams.review.field.answer")),
                     wrapExpandableTextArea(feedbackArea, getTranslation("exams.review.field.task-feedback")),
                     annotationsField);
+        }
+
+        void updateHighlightButtonStyle(boolean active) {
+            highlightInTextBtn.removeThemeVariants(ButtonVariant.LUMO_PRIMARY, ButtonVariant.LUMO_TERTIARY);
+            highlightInTextBtn.addThemeVariants(
+                    ButtonVariant.LUMO_SMALL,
+                    active ? ButtonVariant.LUMO_PRIMARY : ButtonVariant.LUMO_TERTIARY);
         }
 
         TaskEvaluation toEvaluation() {
@@ -553,7 +670,7 @@ public class ReviewDialog extends Dialog {
             return new TaskEvaluation(
                     position,
                     taskTitle,
-                    answerArea.getValue(),
+                    recognizedAnswer,
                     pts,
                     maxPoints,
                     feedbackArea.getValue(),

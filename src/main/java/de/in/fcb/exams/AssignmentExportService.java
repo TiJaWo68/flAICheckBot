@@ -87,6 +87,123 @@ public class AssignmentExportService {
                 .replaceAll("^-|-$", "");
     }
 
+    private record PdfLabels(
+            String reportTitle,
+            String examLabel,
+            String classLabel,
+            String testLabel,
+            String dateLabel,
+            String overallFeedbackLabel,
+            String taskLabel,
+            String studentLabel,
+            String resultLabel,
+            String rubricFallbackTitle,
+            String scaleLeftFallback,
+            String scaleRightFallback,
+            String pointsUnit) {}
+
+    public static String pdfFilePrefix(Assignment assignment, TestDefinition test) {
+        if (assignment == null || !assignment.isFeedbackInTargetLanguage()
+                || test == null || test.getForeignLanguage() == null) {
+            return "flaicheckbot-bericht";
+        }
+        return switch (test.getForeignLanguage()) {
+            case EN -> "flaicheckbot-correction-report";
+            case FR -> "flaicheckbot-rapport-correction";
+            case ES -> "flaicheckbot-informe-correccion";
+            case DE -> "flaicheckbot-bericht";
+            default -> "flaicheckbot-correction-report";
+        };
+    }
+
+    private static PdfLabels labelsFor(Assignment assignment, TestDefinition test) {
+        if (assignment != null && assignment.isFeedbackInTargetLanguage()
+                && test != null && test.getForeignLanguage() != null) {
+            switch (test.getForeignLanguage()) {
+                case EN -> {
+                    return new PdfLabels(
+                            "Correction report",
+                            "Exam / Paper: ",
+                            "Class: ",
+                            "Test: ",
+                            "Date: ",
+                            "Overall feedback: ",
+                            "Task ",
+                            "Student: ",
+                            "Result: ",
+                            "Evaluation Sheet",
+                            "Strongly applies",
+                            "Does not apply",
+                            "pts");
+                }
+                case FR -> {
+                    return new PdfLabels(
+                            "Rapport de correction",
+                            "Épreuve / Travail : ",
+                            "Classe : ",
+                            "Test : ",
+                            "Date : ",
+                            "Appréciation générale : ",
+                            "Exercice ",
+                            "Élève : ",
+                            "Résultat : ",
+                            "Grille d'évaluation",
+                            "Tout à fait",
+                            "Pas du tout",
+                            "pts");
+                }
+                case ES -> {
+                    return new PdfLabels(
+                            "Informe de corrección",
+                            "Examen / Trabajo: ",
+                            "Clase: ",
+                            "Prueba: ",
+                            "Fecha: ",
+                            "Comentario general: ",
+                            "Tarea ",
+                            "Alumno/a: ",
+                            "Resultado: ",
+                            "Rúbrica de evaluación",
+                            "Totalmente de acuerdo",
+                            "En absoluto",
+                            "pts");
+                }
+                case DE -> {
+                }
+                default -> {
+                    return new PdfLabels(
+                            "Correction report",
+                            "Exam / Paper: ",
+                            "Class: ",
+                            "Test: ",
+                            "Date: ",
+                            "Overall feedback: ",
+                            "Task ",
+                            "Student: ",
+                            "Result: ",
+                            "Evaluation Sheet",
+                            "Strongly applies",
+                            "Does not apply",
+                            "pts");
+                }
+            }
+        }
+        return new PdfLabels(
+                "Korrekturbericht",
+                "Klausur / Arbeit: ",
+                "Klasse: ",
+                "Test: ",
+                "Datum: ",
+                "Gesamtfeedback: ",
+                "Aufgabe ",
+                "Schüler/in: ",
+                "Ergebnis: ",
+                "Bewertungsbogen",
+                "Trifft zu",
+                "Trifft nicht zu",
+                "Pkt");
+    }
+
     public byte[] exportPdf(
             Assignment assignment,
             SchoolClass schoolClass,
@@ -97,10 +214,11 @@ public class AssignmentExportService {
                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             FontPair fonts = loadFonts(document);
             PdfCursor cursor = new PdfCursor(document, fonts);
+            PdfLabels labels = labelsFor(assignment, test);
             RubricDefinition rubric = RubricJsonCodec.parseRubric(test != null ? test.getRubricJson() : null);
 
             if (works.isEmpty()) {
-                writeAssignmentHeader(cursor, assignment, schoolClass, test);
+                writeAssignmentHeader(cursor, assignment, schoolClass, test, labels);
             }
 
             for (int workIndex = 0; workIndex < works.size(); workIndex++) {
@@ -111,27 +229,27 @@ public class AssignmentExportService {
                 StudentWork work = works.get(workIndex);
                 Student student = studentsById.get(work.getStudentId());
                 String label = student != null ? student.formatTeacherLabel() : work.getStudentId().toString();
-                String score = formatScore(work.getAchievedPoints(), work.getMaxPoints());
+                String score = formatScore(work.getAchievedPoints(), work.getMaxPoints(), labels.pointsUnit());
 
                 if (rubric != null && rubric.criteria() != null && !rubric.criteria().isEmpty()) {
                     List<RubricRating> ratings = RubricJsonCodec.parseRatings(work.getRubricRatingsJson());
-                    renderRubricSheetPage(cursor, assignment, schoolClass, test, label, score, rubric, ratings);
+                    renderRubricSheetPage(cursor, assignment, schoolClass, test, label, score, rubric, ratings, labels);
                     cursor.startNewPage();
                 }
 
-                writeAssignmentHeader(cursor, assignment, schoolClass, test);
+                writeAssignmentHeader(cursor, assignment, schoolClass, test, labels);
                 cursor.drawSeparator();
                 cursor.writeLine(label + "   [" + work.getStatus() + "]   —   " + score, true, 11);
 
                 if (work.getOverallFeedback() != null && !work.getOverallFeedback().isBlank()) {
-                    cursor.writeWrapped("Gesamtfeedback: " + work.getOverallFeedback(), false, 9.5f);
+                    cursor.writeWrapped(labels.overallFeedbackLabel() + work.getOverallFeedback(), false, 9.5f);
                 }
 
                 List<TaskEvaluation> evaluations = assignmentService.parseTaskEvaluations(work.getGradingJson());
                 for (TaskEvaluation eval : evaluations) {
                     cursor.ensureSpace(40);
-                    String taskLine = "  • Aufgabe " + eval.position() + " (" + eval.taskTitle() + "): "
-                            + formatScore(eval.awardedPoints(), eval.maxPoints());
+                    String taskLine = "  • " + labels.taskLabel() + eval.position() + " (" + eval.taskTitle() + "): "
+                            + formatScore(eval.awardedPoints(), eval.maxPoints(), labels.pointsUnit());
                     cursor.writeWrapped(taskLine, true, 9.5f);
                     if (eval.feedback() != null && !eval.feedback().isBlank()) {
                         cursor.writeWrapped("    " + eval.feedback(), false, 9f);
@@ -149,13 +267,14 @@ public class AssignmentExportService {
             PdfCursor cursor,
             Assignment assignment,
             SchoolClass schoolClass,
-            TestDefinition test) throws IOException {
-        cursor.writeLine("flAICheckBot - Korrekturbericht", true, 15);
+            TestDefinition test,
+            PdfLabels labels) throws IOException {
+        cursor.writeLine(labels.reportTitle(), true, 15);
         cursor.y -= 4;
-        cursor.writeLine("Klausur / Arbeit: " + assignment.getTitle(), true, 11.5f);
-        cursor.writeLine("Klasse: " + (schoolClass != null ? schoolClass.getName() : "-")
-                + "   |   Test: " + (test != null ? test.getTitle() : "-")
-                + "   |   Datum: " + assignment.getExamDate(), false, 9.5f);
+        cursor.writeLine(labels.examLabel() + assignment.getTitle(), true, 11.5f);
+        cursor.writeLine(labels.classLabel() + (schoolClass != null ? schoolClass.getName() : "-")
+                + "   |   " + labels.testLabel() + (test != null ? test.getTitle() : "-")
+                + "   |   " + labels.dateLabel() + assignment.getExamDate(), false, 9.5f);
         cursor.y -= 8;
     }
 
@@ -167,7 +286,8 @@ public class AssignmentExportService {
             String studentLabel,
             String score,
             RubricDefinition rubric,
-            List<RubricRating> ratings) throws IOException {
+            List<RubricRating> ratings,
+            PdfLabels labels) throws IOException {
         Map<String, Integer> ratingByCode = new LinkedHashMap<>();
         for (RubricRating rating : ratings) {
             ratingByCode.put(rating.code(), rating.rating());
@@ -175,13 +295,13 @@ public class AssignmentExportService {
 
         cursor.writeLine(rubric.title() != null && !rubric.title().isBlank()
                 ? rubric.title()
-                : "Bewertungsbogen", true, 13);
-        cursor.writeLine("Schüler/in: " + studentLabel
-                + "   |   Klasse: " + (schoolClass != null ? schoolClass.getName() : "-")
-                + "   |   Datum: " + assignment.getExamDate(), false, 9.5f);
-        cursor.writeLine("Arbeit: " + assignment.getTitle()
+                : labels.rubricFallbackTitle(), true, 13);
+        cursor.writeLine(labels.studentLabel() + studentLabel
+                + "   |   " + labels.classLabel() + (schoolClass != null ? schoolClass.getName() : "-")
+                + "   |   " + labels.dateLabel() + assignment.getExamDate(), false, 9.5f);
+        cursor.writeLine(labels.examLabel() + assignment.getTitle()
                 + (test != null ? " (" + test.getTitle() + ")" : "")
-                + "   |   Ergebnis: " + score, false, 9.5f);
+                + "   |   " + labels.resultLabel() + score, false, 9.5f);
         cursor.y -= 6;
 
         int steps = rubric.effectiveScaleSteps();
@@ -191,8 +311,8 @@ public class AssignmentExportService {
         float labelColWidth = cursor.contentWidth - codeColWidth - scaleTotalWidth;
 
         // Table header
-        String leftLbl = rubric.scaleLeftLabel() != null ? rubric.scaleLeftLabel() : "Trifft zu";
-        String rightLbl = rubric.scaleRightLabel() != null ? rubric.scaleRightLabel() : "Trifft nicht zu";
+        String leftLbl = rubric.scaleLeftLabel() != null ? rubric.scaleLeftLabel() : labels.scaleLeftFallback();
+        String rightLbl = rubric.scaleRightLabel() != null ? rubric.scaleRightLabel() : labels.scaleRightFallback();
         cursor.drawRubricHeaderRow(codeColWidth, labelColWidth, stepColWidth, steps, leftLbl, rightLbl);
 
         String lastCategory = null;
@@ -246,10 +366,14 @@ public class AssignmentExportService {
     }
 
     private static String formatScore(BigDecimal achieved, BigDecimal max) {
+        return formatScore(achieved, max, "Pkt");
+    }
+
+    private static String formatScore(BigDecimal achieved, BigDecimal max, String unit) {
         BigDecimal a = achieved != null ? achieved : BigDecimal.ZERO;
         BigDecimal m = max != null ? max : BigDecimal.ZERO;
-        return a.stripTrailingZeros().toPlainString() + " / " + m.stripTrailingZeros().toPlainString() + " Pkt ("
-                + computePercent(a, m) + "%)";
+        return a.stripTrailingZeros().toPlainString() + " / " + m.stripTrailingZeros().toPlainString()
+                + " " + unit + " (" + computePercent(a, m) + "%)";
     }
 
     private static String computePercent(BigDecimal achieved, BigDecimal max) {
