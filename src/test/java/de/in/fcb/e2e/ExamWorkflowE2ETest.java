@@ -179,7 +179,8 @@ class ExamWorkflowE2ETest {
                         List<TestTask> tasks,
                         de.in.fcb.exams.RubricDefinition rubric,
                         String studentExternalId,
-                        List<byte[]> pagePngBytes) {
+                        List<byte[]> pagePngBytes,
+                        boolean feedbackInTargetLanguage) {
                     return new GradingResult(
                             "The protagonist moves to London. Break a leg means good luck.",
                             "Good overall structure and clear vocabulary.",
