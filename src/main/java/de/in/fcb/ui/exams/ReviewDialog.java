@@ -29,7 +29,6 @@ import com.vaadin.flow.component.tabs.Tab;
 import com.vaadin.flow.component.tabs.TabSheet;
 import com.vaadin.flow.component.textfield.BigDecimalField;
 import com.vaadin.flow.component.textfield.TextArea;
-import com.vaadin.flow.component.textfield.TextField;
 import com.vaadin.flow.theme.lumo.LumoUtility;
 
 import de.in.fcb.exams.AssignmentService;
@@ -177,7 +176,7 @@ public class ReviewDialog extends Dialog {
                 .set("border", "1px solid var(--lumo-contrast-20pct)")
                 .set("border-radius", "var(--lumo-border-radius-m)")
                 .set("line-height", "1.6")
-                .set("font-size", "var(--lumo-font-size-s)");
+                .set("font-size", "var(--lumo-font-size-m)");
 
         quotientInfoSpan.addClassNames(LumoUtility.FontSize.XSMALL, LumoUtility.TextColor.SECONDARY);
         languageCorrectnessBadge.getElement().getThemeList().add("badge pill small");
@@ -279,6 +278,11 @@ public class ReviewDialog extends Dialog {
 
     private void updateLeftTabs(boolean hasScanPages) {
         recognizedTextArea.setReadOnly(!hasScanPages);
+        if (transcriptionTab != null) {
+            transcriptionTab.setLabel(getTranslation(hasScanPages
+                    ? "exams.review.tab.transcription"
+                    : "exams.review.tab.text"));
+        }
         applyTranscriptionMode();
         if (hasScanPages) {
             if (scanTab == null) {
@@ -602,7 +606,7 @@ public class ReviewDialog extends Dialog {
         private final Button highlightInTextBtn = new Button();
         private final BigDecimalField pointsField = new BigDecimalField();
         private final TextArea feedbackArea = new TextArea();
-        private final TextField annotationsField = new TextField();
+        private final TextArea annotationsArea = new TextArea();
         private final VerticalLayout card = new VerticalLayout();
 
         TaskEditorRow(TaskEvaluation eval, Runnable onScoreChange) {
@@ -642,14 +646,14 @@ public class ReviewDialog extends Dialog {
             feedbackArea.setValue(eval.feedback() != null ? eval.feedback() : "");
             feedbackArea.setMinHeight("95px");
 
-            annotationsField.setLabel(getTranslation("exams.review.field.annotations"));
-            annotationsField.setValue(eval.errorAnnotations() != null ? eval.errorAnnotations() : "");
-            annotationsField.setWidthFull();
+            annotationsArea.setValue(eval.errorAnnotations() != null ? eval.errorAnnotations() : "");
+            annotationsArea.setMinRows(4);
+            annotationsArea.setMinHeight("105px");
 
             card.add(
                     top,
                     wrapExpandableTextArea(feedbackArea, getTranslation("exams.review.field.task-feedback")),
-                    annotationsField);
+                    wrapExpandableTextArea(annotationsArea, getTranslation("exams.review.field.annotations")));
         }
 
         void updateHighlightButtonStyle(boolean active) {
@@ -674,7 +678,7 @@ public class ReviewDialog extends Dialog {
                     pts,
                     maxPoints,
                     feedbackArea.getValue(),
-                    annotationsField.getValue());
+                    annotationsArea.getValue());
         }
     }
 }
