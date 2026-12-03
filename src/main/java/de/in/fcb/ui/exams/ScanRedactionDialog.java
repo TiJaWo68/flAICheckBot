@@ -140,9 +140,14 @@ public class ScanRedactionDialog extends Dialog {
                 .set("position", "relative")
                 .set("display", "inline-block")
                 .set("user-select", "none")
+                .set("touch-action", "none")
                 .set("cursor", "crosshair")
                 .set("line-height", "0");
-        installMouseDrawingHandler();
+        addOpenedChangeListener(e -> {
+            if (e.isOpened()) {
+                installMouseDrawingHandler();
+            }
+        });
 
         emptyLabel.setText(getTranslation("exams.scans.empty"));
         emptyLabel.addClassNames(LumoUtility.TextColor.SECONDARY);
@@ -272,6 +277,7 @@ public class ScanRedactionDialog extends Dialog {
                     }
                   }
 
+                  stage.addEventListener('dragstart', function(e) { e.preventDefault(); });
                   stage.addEventListener('pointerup', function(e) { finish(e, true); });
                   stage.addEventListener('pointercancel', function(e) { finish(e, false); });
                 })($0, $1, $2, $3);
