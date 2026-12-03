@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -40,6 +41,7 @@ import de.in.fcb.exams.AssignmentExportService;
 import de.in.fcb.exams.AssignmentService;
 import de.in.fcb.exams.BatchGradingRunner;
 import de.in.fcb.exams.BulkScanImportService;
+import de.in.fcb.exams.RubricDefinition;
 import de.in.fcb.exams.RubricJsonCodec;
 import de.in.fcb.exams.ScanStorageService;
 import de.in.fcb.exams.SchoolClass;
@@ -93,6 +95,7 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
     private List<TestTask> definedTasks = List.of();
     private Map<UUID, Student> studentsById = Map.of();
     private List<StudentWork> allWorks = List.of();
+    private List<UUID> reviewOrderWorkIds = List.of();
 
     public EvaluationView(
             AssignmentService assignmentService,
@@ -274,27 +277,49 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         workGrid.addColumn(w -> {
             Student student = studentsById.get(w.getStudentId());
             return student != null ? student.getExternalId() : "-";
-        }).setHeader(getTranslation("exams.students.col.external-id")).setAutoWidth(true);
+        }).setHeader(getTranslation("exams.students.col.external-id"))
+                .setComparator(Comparator.comparing(w -> {
+                    Student student = studentsById.get(w.getStudentId());
+                    return student != null && student.getExternalId() != null ? student.getExternalId() : "";
+                }, EvaluationView::compareNatural))
+                .setSortable(true)
+                .setAutoWidth(true);
 
         workGrid.addColumn(w -> {
             Student student = studentsById.get(w.getStudentId());
             return student != null && student.getDisplayAlias() != null ? student.getDisplayAlias() : "";
-        }).setHeader(getTranslation("exams.students.col.alias")).setAutoWidth(true);
+        }).setHeader(getTranslation("exams.students.col.alias"))
+                .setComparator(Comparator.comparing(w -> {
+                    Student student = studentsById.get(w.getStudentId());
+                    return student != null && student.getDisplayAlias() != null ? student.getDisplayAlias() : "";
+                }, String.CASE_INSENSITIVE_ORDER))
+                .setSortable(true)
+                .setAutoWidth(true);
 
         workGrid.addColumn(w -> formatSubmissionColumn(w))
                 .setHeader(getTranslation("exams.evaluation.col.pages"))
+                .setComparator(Comparator.comparingLong(this::submissionSortKey))
+                .setSortable(true)
                 .setAutoWidth(true);
 
         workGrid.addColumn(new ComponentRenderer<>(this::renderStatusBadge))
                 .setHeader(getTranslation("admin.grid.column.status"))
+                .setComparator(Comparator.comparingInt(w -> w.getStatus().ordinal()))
+                .setSortable(true)
                 .setAutoWidth(true);
 
         workGrid.addColumn(w -> formatPoints(w))
                 .setHeader(getTranslation("exams.evaluation.col.points"))
+                .setComparator(Comparator.comparing(
+                        EvaluationView::pointsSortKey,
+                        Comparator.nullsLast(Comparator.naturalOrder())))
+                .setSortable(true)
                 .setAutoWidth(true);
 
         workGrid.addColumn(w -> formatTokens(w))
                 .setHeader(getTranslation("exams.evaluation.col.ai-usage"))
+                .setComparator(Comparator.comparingInt(w -> w.getPromptTokens() + w.getCompletionTokens()))
+                .setSortable(true)
                 .setAutoWidth(true);
 
         workGrid.addColumn(new ComponentRenderer<>(this::renderActions))
@@ -337,14 +362,92 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         Button reviewBtn = GridActionButton.create(
                 VaadinIcon.EDIT,
                 getTranslation("exams.evaluation.action.review"),
-                e -> reviewDialog.openForReview(
-                        work,
-                        student,
-                        definedTasks,
-                        testDefinition != null ? RubricJsonCodec.parseRubric(testDefinition.getRubricJson()) : null,
-                        this::refresh));
+                e -> startReviewFromGrid(work));
 
         return new HorizontalLayout(scansBtn, gradeBtn, reviewBtn);
+    }
+
+    private void startReviewFromGrid(StudentWork work) {
+        List<StudentWork> ordered = workGrid.getListDataView().getItems().toList();
+        this.reviewOrderWorkIds = ordered.isEmpty()
+                ? allWorks.stream().map(StudentWork::getId).toList()
+                : ordered.stream().map(StudentWork::getId).toList();
+        openReviewForWork(work);
+    }
+
+    private void navigateReviewToWork(UUID targetWorkId) {
+        allWorks.stream()
+                .filter(w -> w.getId().equals(targetWorkId))
+                .findFirst()
+                .ifPresent(this::openReviewForWork);
+    }
+
+    private void openReviewForWork(StudentWork work) {
+        Student student = studentsById.get(work.getStudentId());
+        RubricDefinition rubric = testDefinition != null
+                ? RubricJsonCodec.parseRubric(testDefinition.getRubricJson())
+                : null;
+        reviewDialog.openForReview(
+                work,
+                student,
+                definedTasks,
+                rubric,
+                this::refresh,
+                this::openNextReviewAfter,
+                buildReviewNavItems(),
+                this::navigateReviewToWork);
+    }
+
+    private List<ReviewDialog.WorkNavItem> buildReviewNavItems() {
+        Map<UUID, StudentWork> byId = allWorks.stream()
+                .collect(Collectors.toMap(StudentWork::getId, w -> w, (a, b) -> a));
+        List<UUID> ids = reviewOrderWorkIds.isEmpty()
+                ? allWorks.stream().map(StudentWork::getId).toList()
+                : reviewOrderWorkIds;
+        return ids.stream()
+                .map(byId::get)
+                .filter(java.util.Objects::nonNull)
+                .map(w -> {
+                    Student student = studentsById.get(w.getStudentId());
+                    String label = student != null ? student.formatTeacherLabel() : String.valueOf(w.getStudentId());
+                    boolean aiGraded = w.getStatus() == StudentWorkStatus.AI_GRADED
+                            || w.getStatus() == StudentWorkStatus.REVIEWED
+                            || (w.getModelUsed() != null && !w.getModelUsed().isBlank());
+                    boolean reviewed = w.getStatus() == StudentWorkStatus.REVIEWED;
+                    return new ReviewDialog.WorkNavItem(w.getId(), label, aiGraded, reviewed);
+                })
+                .toList();
+    }
+
+    private boolean openNextReviewAfter(UUID finishedWorkId) {
+        Map<UUID, StudentWork> byId = allWorks.stream()
+                .collect(Collectors.toMap(StudentWork::getId, w -> w, (a, b) -> a));
+        List<StudentWork> ordered = (reviewOrderWorkIds.isEmpty()
+                ? allWorks.stream().map(StudentWork::getId).toList()
+                : reviewOrderWorkIds)
+                .stream()
+                .map(byId::get)
+                .filter(java.util.Objects::nonNull)
+                .toList();
+        if (ordered.isEmpty()) {
+            return false;
+        }
+        int currentIdx = -1;
+        for (int i = 0; i < ordered.size(); i++) {
+            if (ordered.get(i).getId().equals(finishedWorkId)) {
+                currentIdx = i;
+                break;
+            }
+        }
+        for (int offset = 1; offset <= ordered.size(); offset++) {
+            StudentWork candidate = ordered.get((currentIdx + offset) % ordered.size());
+            if (!candidate.getId().equals(finishedWorkId)
+                    && candidate.getStatus() == StudentWorkStatus.AI_GRADED) {
+                openReviewForWork(candidate);
+                return true;
+            }
+        }
+        return false;
     }
 
     private void runSingleGrading(StudentWork work) {
@@ -422,6 +525,60 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         } else {
             workGrid.setItems(allWorks.stream().filter(w -> w.getStatus() == filter).toList());
         }
+    }
+
+    private long submissionSortKey(StudentWork work) {
+        long pages = assignmentService.countPages(work.getId());
+        if (pages > 0) {
+            return pages;
+        }
+        return assignmentService.hasTextSubmission(work) ? 0L : -1L;
+    }
+
+    private static BigDecimal pointsSortKey(StudentWork work) {
+        if (work.getStatus() == StudentWorkStatus.NEW || work.getStatus() == StudentWorkStatus.UPLOADED) {
+            return null;
+        }
+        return work.getAchievedPoints() != null ? work.getAchievedPoints() : BigDecimal.ZERO;
+    }
+
+    private static int compareNatural(String a, String b) {
+        String s1 = a != null ? a : "";
+        String s2 = b != null ? b : "";
+        int i = 0;
+        int j = 0;
+        while (i < s1.length() && j < s2.length()) {
+            char c1 = s1.charAt(i);
+            char c2 = s2.charAt(j);
+            if (Character.isDigit(c1) && Character.isDigit(c2)) {
+                int start1 = i;
+                while (i < s1.length() && Character.isDigit(s1.charAt(i))) {
+                    i++;
+                }
+                int start2 = j;
+                while (j < s2.length() && Character.isDigit(s2.charAt(j))) {
+                    j++;
+                }
+                String num1 = s1.substring(start1, i).replaceFirst("^0+(?!$)", "");
+                String num2 = s2.substring(start2, j).replaceFirst("^0+(?!$)", "");
+                int lenCmp = Integer.compare(num1.length(), num2.length());
+                if (lenCmp != 0) {
+                    return lenCmp;
+                }
+                int valCmp = num1.compareTo(num2);
+                if (valCmp != 0) {
+                    return valCmp;
+                }
+            } else {
+                int charCmp = Character.compare(Character.toLowerCase(c1), Character.toLowerCase(c2));
+                if (charCmp != 0) {
+                    return charCmp;
+                }
+                i++;
+                j++;
+            }
+        }
+        return Integer.compare(s1.length(), s2.length());
     }
 
     private String formatSubmissionColumn(StudentWork work) {

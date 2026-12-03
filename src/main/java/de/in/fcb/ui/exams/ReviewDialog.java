@@ -8,15 +8,20 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 import com.vaadin.flow.component.Component;
 import com.vaadin.flow.component.button.Button;
 import com.vaadin.flow.component.button.ButtonVariant;
+import com.vaadin.flow.component.checkbox.Checkbox;
 import com.vaadin.flow.component.dialog.Dialog;
 import com.vaadin.flow.component.html.Div;
 import com.vaadin.flow.component.html.H4;
 import com.vaadin.flow.component.html.Image;
 import com.vaadin.flow.component.html.Span;
+import com.vaadin.flow.component.icon.Icon;
 import com.vaadin.flow.component.icon.VaadinIcon;
 import com.vaadin.flow.component.notification.Notification;
 import com.vaadin.flow.component.orderedlayout.FlexComponent.Alignment;
@@ -24,11 +29,13 @@ import com.vaadin.flow.component.orderedlayout.FlexComponent.JustifyContentMode;
 import com.vaadin.flow.component.orderedlayout.HorizontalLayout;
 import com.vaadin.flow.component.orderedlayout.VerticalLayout;
 import com.vaadin.flow.component.radiobutton.RadioButtonGroup;
+import com.vaadin.flow.component.select.Select;
 import com.vaadin.flow.component.splitlayout.SplitLayout;
 import com.vaadin.flow.component.tabs.Tab;
 import com.vaadin.flow.component.tabs.TabSheet;
 import com.vaadin.flow.component.textfield.BigDecimalField;
 import com.vaadin.flow.component.textfield.TextArea;
+import com.vaadin.flow.data.renderer.ComponentRenderer;
 import com.vaadin.flow.theme.lumo.LumoUtility;
 
 import de.in.fcb.exams.AssignmentService;
@@ -54,8 +61,18 @@ import de.in.fcb.exams.TestTask;
  */
 public class ReviewDialog extends Dialog {
 
+    public record WorkNavItem(UUID workId, String label, boolean aiGraded, boolean reviewed) {
+    }
+
     private final AssignmentService assignmentService;
     private final ScanStorageService scanStorageService;
+
+    private final Button prevWorkBtn = new Button(VaadinIcon.ARROW_LEFT.create());
+    private final Select<WorkNavItem> workNavSelect = new Select<>();
+    private final Button nextWorkBtn = new Button(VaadinIcon.ARROW_RIGHT.create());
+    private List<WorkNavItem> navItems = List.of();
+    private int currentNavIndex = -1;
+    private Consumer<UUID> navigateWorkHandler;
 
     private final Span pageIndicator = new Span();
     private final Button prevPageBtn = new Button(VaadinIcon.ARROW_LEFT.create());
@@ -83,6 +100,10 @@ public class ReviewDialog extends Dialog {
     private final VerticalLayout rubricContainer = new VerticalLayout();
     private final TextArea overallFeedbackArea = new TextArea();
 
+    private final Button saveDraftButton = new Button();
+    private final Button markReviewedButton = new Button();
+    private final Checkbox openNextCheckbox = new Checkbox();
+
     private final List<TaskEditorRow> taskEditorRows = new ArrayList<>();
     private final List<RubricEditorRow> rubricEditorRows = new ArrayList<>();
     private RubricDefinition currentRubric;
@@ -91,6 +112,9 @@ public class ReviewDialog extends Dialog {
     private int pageIndex;
     private int zoomPercent = 100;
     private Runnable onSaved;
+    private Function<UUID, Boolean> openNextHandler;
+    private boolean loadingWork;
+    private boolean dirty;
 
     public ReviewDialog(AssignmentService assignmentService, ScanStorageService scanStorageService) {
         this.assignmentService = assignmentService;
@@ -101,18 +125,25 @@ public class ReviewDialog extends Dialog {
         setCloseOnEsc(true);
         setCloseOnOutsideClick(false);
 
+        getHeader().add(createHeaderNavigationBar());
+
         SplitLayout split = new SplitLayout(createLeftTabbedPane(), createEvaluationFormPane());
         split.setSizeFull();
         split.setSplitterPosition(46);
 
-        Button cancelButton = new Button(getTranslation("admin.button.cancel"), e -> close());
-        Button saveDraftButton = new Button(getTranslation("exams.review.button.save-draft"),
-                VaadinIcon.CHECK.create(), e -> save(null));
-        Button markReviewedButton = new Button(getTranslation("exams.review.button.mark-reviewed"),
-                VaadinIcon.CHECK_CIRCLE.create(), e -> save(StudentWorkStatus.REVIEWED));
-        markReviewedButton.addThemeVariants(ButtonVariant.LUMO_PRIMARY, ButtonVariant.LUMO_SUCCESS);
+        openNextCheckbox.setLabel(getTranslation("exams.review.option.open-next"));
+        openNextCheckbox.getStyle().set("margin-inline-end", "auto");
 
-        getFooter().add(cancelButton, saveDraftButton, markReviewedButton);
+        Button cancelButton = new Button(getTranslation("admin.button.cancel"), e -> close());
+        saveDraftButton.setText(getTranslation("exams.review.button.save-draft"));
+        saveDraftButton.setIcon(VaadinIcon.CHECK.create());
+        saveDraftButton.addClickListener(e -> save(null));
+        markReviewedButton.setText(getTranslation("exams.review.button.mark-reviewed"));
+        markReviewedButton.setIcon(VaadinIcon.CHECK_CIRCLE.create());
+        markReviewedButton.addThemeVariants(ButtonVariant.LUMO_PRIMARY, ButtonVariant.LUMO_SUCCESS);
+        markReviewedButton.addClickListener(e -> save(StudentWorkStatus.REVIEWED));
+
+        getFooter().add(openNextCheckbox, cancelButton, saveDraftButton, markReviewedButton);
         add(split);
     }
 
@@ -130,35 +161,185 @@ public class ReviewDialog extends Dialog {
             List<TestTask> definedTasks,
             RubricDefinition rubric,
             Runnable onSaved) {
+        openForReview(work, student, definedTasks, rubric, onSaved, null);
+    }
+
+    public void openForReview(
+            StudentWork work,
+            Student student,
+            List<TestTask> definedTasks,
+            RubricDefinition rubric,
+            Runnable onSaved,
+            Function<UUID, Boolean> openNextHandler) {
+        openForReview(work, student, definedTasks, rubric, onSaved, openNextHandler, List.of(), null);
+    }
+
+    public void openForReview(
+            StudentWork work,
+            Student student,
+            List<TestTask> definedTasks,
+            RubricDefinition rubric,
+            Runnable onSaved,
+            Function<UUID, Boolean> openNextHandler,
+            List<WorkNavItem> navItems,
+            Consumer<UUID> navigateWorkHandler) {
         this.currentWork = work;
         this.currentRubric = rubric;
         this.onSaved = onSaved;
+        this.openNextHandler = openNextHandler;
+        this.navigateWorkHandler = navigateWorkHandler;
+        this.openNextCheckbox.setVisible(openNextHandler != null);
         this.pageIndex = 0;
         this.zoomPercent = 100;
+        this.loadingWork = true;
+        this.dirty = false;
 
-        setHeaderTitle(getTranslation("exams.review.dialog.title",
-                student != null ? student.formatTeacherLabel() : work.getStudentId()));
+        try {
+            String fallbackLabel = student != null ? student.formatTeacherLabel() : String.valueOf(work.getStudentId());
+            updateHeaderNavigation(work, fallbackLabel, navItems);
 
-        pages = assignmentService.findPages(work.getId());
-        updateLeftTabs(!pages.isEmpty());
-        showPage(0);
+            pages = assignmentService.findPages(work.getId());
+            updateLeftTabs(!pages.isEmpty());
+            showPage(0);
 
-        statusBadge.setText(getTranslation("exams.status." + work.getStatus().name()));
-        tokenInfo.setText(work.getModelUsed() != null
-                ? work.getModelUsed() + " · " + (work.getPromptTokens() + work.getCompletionTokens()) + " Tokens"
-                : "");
+            statusBadge.setText(getTranslation("exams.status." + work.getStatus().name()));
+            tokenInfo.setText(work.getModelUsed() != null
+                    ? work.getModelUsed() + " · " + (work.getPromptTokens() + work.getCompletionTokens()) + " Tokens"
+                    : "");
 
-        this.currentLanguageErrors = LanguageErrorMetrics.parseErrors(work.getLanguageErrorsJson());
-        this.editingTranscription = false;
-        this.activeAnswerExcerpt = null;
-        recognizedTextArea.setValue(work.getRecognizedText() != null ? work.getRecognizedText() : "");
-        overallFeedbackArea.setValue(work.getOverallFeedback() != null ? work.getOverallFeedback() : "");
-        refreshTranscriptionHighlightAndQuotient();
+            this.currentLanguageErrors = LanguageErrorMetrics.parseErrors(work.getLanguageErrorsJson());
+            this.editingTranscription = false;
+            this.activeAnswerExcerpt = null;
+            recognizedTextArea.setValue(work.getRecognizedText() != null ? work.getRecognizedText() : "");
+            overallFeedbackArea.setValue(work.getOverallFeedback() != null ? work.getOverallFeedback() : "");
+            refreshTranscriptionHighlightAndQuotient();
 
-        populateTaskRows(work, definedTasks);
-        populateRubricRows(work, rubric);
-        updateTotalScore();
+            populateTaskRows(work, definedTasks);
+            populateRubricRows(work, rubric);
+            updateTotalScore();
+            this.dirty = false;
+        } finally {
+            this.loadingWork = false;
+        }
         open();
+    }
+
+    private Component createHeaderNavigationBar() {
+        Span prefix = new Span(getTranslation("exams.review.dialog.header-prefix"));
+        prefix.addClassNames(LumoUtility.FontSize.LARGE, LumoUtility.FontWeight.SEMIBOLD);
+
+        prevWorkBtn.addThemeVariants(ButtonVariant.LUMO_TERTIARY, ButtonVariant.LUMO_ICON);
+        prevWorkBtn.setTooltipText(getTranslation("exams.review.nav.prev"));
+        prevWorkBtn.setAriaLabel(getTranslation("exams.review.nav.prev"));
+        prevWorkBtn.addClickListener(e -> navigateRelative(-1));
+
+        workNavSelect.setMinWidth("260px");
+        workNavSelect.setMaxWidth("420px");
+        workNavSelect.setRenderer(new ComponentRenderer<>(this::renderWorkNavItem));
+        workNavSelect.addValueChangeListener(e -> {
+            if (e.isFromClient() && e.getValue() != null) {
+                switchToWork(e.getValue().workId());
+            }
+        });
+
+        nextWorkBtn.addThemeVariants(ButtonVariant.LUMO_TERTIARY, ButtonVariant.LUMO_ICON);
+        nextWorkBtn.setTooltipText(getTranslation("exams.review.nav.next"));
+        nextWorkBtn.setAriaLabel(getTranslation("exams.review.nav.next"));
+        nextWorkBtn.addClickListener(e -> navigateRelative(1));
+
+        HorizontalLayout navBar = new HorizontalLayout(prefix, prevWorkBtn, workNavSelect, nextWorkBtn);
+        navBar.setDefaultVerticalComponentAlignment(Alignment.CENTER);
+        navBar.setSpacing(false);
+        navBar.getStyle().set("gap", "var(--lumo-space-xs)").set("flex-wrap", "wrap");
+        return navBar;
+    }
+
+    private void updateHeaderNavigation(StudentWork work, String fallbackLabel, List<WorkNavItem> items) {
+        if (items == null || items.isEmpty()) {
+            boolean aiGraded = work.getStatus() == StudentWorkStatus.AI_GRADED
+                    || work.getStatus() == StudentWorkStatus.REVIEWED
+                    || (work.getModelUsed() != null && !work.getModelUsed().isBlank());
+            boolean reviewed = work.getStatus() == StudentWorkStatus.REVIEWED;
+            this.navItems = List.of(new WorkNavItem(work.getId(), fallbackLabel, aiGraded, reviewed));
+        } else {
+            this.navItems = List.copyOf(items);
+        }
+
+        workNavSelect.setItems(this.navItems);
+        this.currentNavIndex = -1;
+        WorkNavItem selected = null;
+        for (int i = 0; i < this.navItems.size(); i++) {
+            WorkNavItem candidate = this.navItems.get(i);
+            if (candidate.workId().equals(work.getId())) {
+                this.currentNavIndex = i;
+                selected = candidate;
+                break;
+            }
+        }
+        if (selected != null) {
+            workNavSelect.setValue(selected);
+        }
+
+        boolean canNavigate = navigateWorkHandler != null && this.navItems.size() > 1;
+        prevWorkBtn.setEnabled(canNavigate && currentNavIndex > 0);
+        nextWorkBtn.setEnabled(canNavigate && currentNavIndex >= 0 && currentNavIndex < this.navItems.size() - 1);
+    }
+
+    private void navigateRelative(int delta) {
+        if (navigateWorkHandler == null || navItems.isEmpty() || currentNavIndex < 0) {
+            return;
+        }
+        int targetIndex = currentNavIndex + delta;
+        if (targetIndex >= 0 && targetIndex < navItems.size()) {
+            switchToWork(navItems.get(targetIndex).workId());
+        }
+    }
+
+    private void switchToWork(UUID targetWorkId) {
+        if (navigateWorkHandler == null || targetWorkId == null) {
+            return;
+        }
+        if (currentWork != null && currentWork.getId().equals(targetWorkId)) {
+            return;
+        }
+        saveDraftIfDirty();
+        navigateWorkHandler.accept(targetWorkId);
+    }
+
+    private void markDirty() {
+        if (!loadingWork) {
+            dirty = true;
+        }
+    }
+
+    private Component renderWorkNavItem(WorkNavItem item) {
+        Icon aiIcon = VaadinIcon.MAGIC.create();
+        aiIcon.setSize("14px");
+        if (item.aiGraded()) {
+            aiIcon.getStyle().set("color", "var(--lumo-primary-text-color)");
+            aiIcon.getElement().setAttribute("title", getTranslation("exams.review.nav.icon.ai-graded"));
+        } else {
+            aiIcon.getStyle().set("color", "var(--lumo-disabled-text-color)").set("opacity", "0.3");
+            aiIcon.getElement().setAttribute("title", getTranslation("exams.review.nav.icon.not-ai-graded"));
+        }
+
+        Icon reviewIcon = VaadinIcon.CHECK_CIRCLE.create();
+        reviewIcon.setSize("14px");
+        if (item.reviewed()) {
+            reviewIcon.getStyle().set("color", "var(--lumo-success-text-color)");
+            reviewIcon.getElement().setAttribute("title", getTranslation("exams.review.nav.icon.reviewed"));
+        } else {
+            reviewIcon.getStyle().set("color", "var(--lumo-disabled-text-color)").set("opacity", "0.3");
+            reviewIcon.getElement().setAttribute("title", getTranslation("exams.review.nav.icon.not-reviewed"));
+        }
+
+        Span nameSpan = new Span(item.label());
+        HorizontalLayout row = new HorizontalLayout(aiIcon, reviewIcon, nameSpan);
+        row.setDefaultVerticalComponentAlignment(Alignment.CENTER);
+        row.setSpacing(false);
+        row.getStyle().set("gap", "6px");
+        row.setPadding(false);
+        return row;
     }
 
     private TabSheet createLeftTabbedPane() {
@@ -167,6 +348,7 @@ public class ReviewDialog extends Dialog {
         recognizedTextArea.setSizeFull();
         recognizedTextArea.getStyle().set("min-height", "0");
         recognizedTextArea.setVisible(false);
+        recognizedTextArea.addValueChangeListener(e -> markDirty());
 
         highlightedTextDiv.setSizeFull();
         highlightedTextDiv.getStyle()
@@ -349,6 +531,7 @@ public class ReviewDialog extends Dialog {
         rubricContainer.setVisible(false);
 
         overallFeedbackArea.setMinHeight("110px");
+        overallFeedbackArea.addValueChangeListener(e -> markDirty());
         Component overallFeedbackBox = wrapExpandableTextArea(
                 overallFeedbackArea, getTranslation("exams.review.field.overall-feedback"));
 
@@ -435,10 +618,16 @@ public class ReviewDialog extends Dialog {
                 + max.stripTrailingZeros().toPlainString() + " Pkt");
     }
 
-    private void save(StudentWorkStatus targetStatus) {
-        if (currentWork == null) {
+    private void saveDraftIfDirty() {
+        if (!dirty || currentWork == null) {
             return;
         }
+        persistReview(null);
+        Notification.show(getTranslation("exams.review.draft-saved-on-switch"),
+                2500, Notification.Position.BOTTOM_END);
+    }
+
+    private UUID persistReview(StudentWorkStatus targetStatus) {
         List<TaskEvaluation> evaluations = taskEditorRows.stream()
                 .map(TaskEditorRow::toEvaluation)
                 .toList();
@@ -453,17 +642,36 @@ public class ReviewDialog extends Dialog {
                 ? rubricEditorRows.stream().map(RubricEditorRow::toRating).toList()
                 : null;
 
+        UUID savedWorkId = currentWork.getId();
         assignmentService.updateReview(
-                currentWork.getId(),
+                savedWorkId,
                 recognizedTextArea.getValue(),
                 overallFeedbackArea.getValue(),
                 evaluations,
                 ratings,
                 effectiveStatus);
-        close();
+        dirty = false;
         if (onSaved != null) {
             onSaved.run();
         }
+        return savedWorkId;
+    }
+
+    private void save(StudentWorkStatus targetStatus) {
+        if (currentWork == null) {
+            return;
+        }
+        UUID savedWorkId = persistReview(targetStatus);
+        if (Boolean.TRUE.equals(openNextCheckbox.getValue()) && openNextHandler != null) {
+            if (Boolean.TRUE.equals(openNextHandler.apply(savedWorkId))) {
+                Notification.show(getTranslation("exams.review.saved-next"), 2500, Notification.Position.BOTTOM_END);
+                return;
+            }
+            close();
+            Notification.show(getTranslation("exams.review.no-more-open"), 3500, Notification.Position.MIDDLE);
+            return;
+        }
+        close();
         Notification.show(getTranslation("admin.notification.saved"), 3000, Notification.Position.MIDDLE);
     }
 
@@ -588,6 +796,7 @@ public class ReviewDialog extends Dialog {
             if (existing != null && stepOptions.contains(existing.rating())) {
                 scaleGroup.setValue(existing.rating());
             }
+            scaleGroup.addValueChangeListener(e -> markDirty());
 
             card.add(label, scaleGroup);
         }
@@ -636,7 +845,10 @@ public class ReviewDialog extends Dialog {
             pointsField.setValue(eval.awardedPoints() != null ? eval.awardedPoints() : BigDecimal.ZERO);
             pointsField.setSuffixComponent(new Span("/ " + maxPoints.stripTrailingZeros().toPlainString()));
             pointsField.setWidth("170px");
-            pointsField.addValueChangeListener(e -> onScoreChange.run());
+            pointsField.addValueChangeListener(e -> {
+                onScoreChange.run();
+                markDirty();
+            });
 
             HorizontalLayout top = new HorizontalLayout(title, highlightInTextBtn, pointsField);
             top.setWidthFull();
@@ -645,10 +857,12 @@ public class ReviewDialog extends Dialog {
 
             feedbackArea.setValue(eval.feedback() != null ? eval.feedback() : "");
             feedbackArea.setMinHeight("95px");
+            feedbackArea.addValueChangeListener(e -> markDirty());
 
             annotationsArea.setValue(eval.errorAnnotations() != null ? eval.errorAnnotations() : "");
             annotationsArea.setMinRows(4);
             annotationsArea.setMinHeight("105px");
+            annotationsArea.addValueChangeListener(e -> markDirty());
 
             card.add(
                     top,
