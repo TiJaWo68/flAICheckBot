@@ -13,7 +13,7 @@
 
     <groupId>de.in.fcb</groupId>
     <artifactId>flaicheckbot</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
     <name>flAICheckBot</name>
     <description>flAICheckBot - Foreign Language AI Check Bot</description>
 
