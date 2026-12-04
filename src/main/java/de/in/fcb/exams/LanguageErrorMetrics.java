@@ -94,6 +94,26 @@ public final class LanguageErrorMetrics {
         }
     }
 
+    public static String serializeLineMarkers(List<ScanLineMarker> markers) {
+        try {
+            return MAPPER.writeValueAsString(markers == null ? List.of() : markers);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to serialize scan line markers", ex);
+        }
+    }
+
+    public static List<ScanLineMarker> parseLineMarkers(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return MAPPER.readValue(json, new TypeReference<>() {
+            });
+        } catch (IOException ex) {
+            return List.of();
+        }
+    }
+
     public static String renderHighlightedHtml(String text, List<LanguageError> errors) {
         return renderHighlightedHtml(text, errors, null);
     }
@@ -166,6 +186,37 @@ public final class LanguageErrorMetrics {
             }
         }
         return html;
+    }
+
+    public static String colorFor(LanguageError error) {
+        if (error == null) {
+            return "#ef4444";
+        }
+        String norm = error.type() == null ? "" : error.type().trim().toLowerCase(Locale.ROOT);
+        if (error.isPunctuation()) {
+            return "#94a3b8";
+        }
+        if (norm.contains("lexis") || norm.contains("lexik") || norm.contains("omission") || norm.contains("auslass")) {
+            return error.effectiveWeight() >= 1.0 ? "#8b5cf6" : "#a78bfa";
+        }
+        if (norm.contains("gram")) {
+            return error.effectiveWeight() >= 1.0 ? "#f59e0b" : "#fbbf24";
+        }
+        return "#ef4444";
+    }
+
+    public static String tooltipFor(LanguageError error) {
+        if (error == null) {
+            return "";
+        }
+        String label = labelFor(error);
+        if (error.correction() != null && !error.correction().isBlank()) {
+            return label + ": " + error.correction().trim();
+        }
+        if (error.excerpt() != null && !error.excerpt().isBlank()) {
+            return label + " (" + error.excerpt().trim() + ")";
+        }
+        return label;
     }
 
     private static String styleFor(LanguageError error) {

@@ -69,4 +69,21 @@ class LanguageErrorMetricsTest {
         assertThat(parsed.get(0).excerpt()).isEqualTo("Frindship");
         assertThat(parsed.get(0).effectiveWeight()).isEqualTo(0.5);
     }
+
+    @Test
+    void roundTripsLineMarkersAndComputesScanColorsAndTooltips() {
+        List<ScanLineMarker> markers = List.of(
+                new ScanLineMarker(1, 5, 215.0),
+                new ScanLineMarker(1, 10, 440.0));
+        String json = LanguageErrorMetrics.serializeLineMarkers(markers);
+        List<ScanLineMarker> parsed = LanguageErrorMetrics.parseLineMarkers(json);
+        assertThat(parsed).hasSize(2);
+        assertThat(parsed.get(0).line()).isEqualTo(5);
+        assertThat(parsed.get(1).y()).isEqualTo(440.0);
+
+        LanguageError majorGrammar = new LanguageError("go", "grammar_major", "goes", 1.0, 1, 100.0, 200.0, 125.0, 240.0);
+        assertThat(majorGrammar.hasScanBox()).isTrue();
+        assertThat(LanguageErrorMetrics.colorFor(majorGrammar)).isEqualTo("#f59e0b");
+        assertThat(LanguageErrorMetrics.tooltipFor(majorGrammar)).isEqualTo("Grammar 1,0: goes");
+    }
 }

@@ -21,10 +21,26 @@ public record LanguageError(
         String excerpt,
         String type,
         String correction,
-        Double weight) {
+        Double weight,
+        Integer page,
+        Double yMin,
+        Double xMin,
+        Double yMax,
+        Double xMax) {
 
     public LanguageError(String excerpt, String type, String correction) {
-        this(excerpt, type, correction, defaultWeightForType(type));
+        this(excerpt, type, correction, defaultWeightForType(type), null, null, null, null, null);
+    }
+
+    public LanguageError(String excerpt, String type, String correction, Double weight) {
+        this(excerpt, type, correction, weight, null, null, null, null, null);
+    }
+
+    @JsonIgnore
+    public boolean hasScanBox() {
+        return page != null && page >= 1
+                && yMin != null && xMin != null && yMax != null && xMax != null
+                && yMax >= yMin && xMax >= xMin;
     }
 
     public double effectiveWeight() {

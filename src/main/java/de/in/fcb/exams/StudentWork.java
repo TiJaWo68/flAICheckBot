@@ -52,6 +52,9 @@ public class StudentWork {
     @Column(name = "language_errors_json", columnDefinition = "text")
     private String languageErrorsJson;
 
+    @Column(name = "scan_line_markers_json", columnDefinition = "text")
+    private String scanLineMarkersJson;
+
     @Column(name = "achieved_points", nullable = false, precision = 6, scale = 2)
     private BigDecimal achievedPoints = BigDecimal.ZERO;
 
@@ -146,6 +149,14 @@ public class StudentWork {
 
     public void setLanguageErrorsJson(String languageErrorsJson) {
         this.languageErrorsJson = languageErrorsJson;
+    }
+
+    public String getScanLineMarkersJson() {
+        return scanLineMarkersJson;
+    }
+
+    public void setScanLineMarkersJson(String scanLineMarkersJson) {
+        this.scanLineMarkersJson = scanLineMarkersJson;
     }
 
     public BigDecimal getAchievedPoints() {

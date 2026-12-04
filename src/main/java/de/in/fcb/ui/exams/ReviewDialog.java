@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -46,6 +47,7 @@ import de.in.fcb.exams.RubricCriterion;
 import de.in.fcb.exams.RubricDefinition;
 import de.in.fcb.exams.RubricJsonCodec;
 import de.in.fcb.exams.RubricRating;
+import de.in.fcb.exams.ScanLineMarker;
 import de.in.fcb.exams.ScanStorageService;
 import de.in.fcb.exams.Student;
 import de.in.fcb.exams.StudentWork;
@@ -74,16 +76,10 @@ public class ReviewDialog extends Dialog {
     private int currentNavIndex = -1;
     private Consumer<UUID> navigateWorkHandler;
 
-    private final Span pageIndicator = new Span();
-    private final Button prevPageBtn = new Button(VaadinIcon.ARROW_LEFT.create());
-    private final Button nextPageBtn = new Button(VaadinIcon.ARROW_RIGHT.create());
-    private final Span zoomLabel = new Span("100%");
-    private final Image scanImage = new Image();
-    private final Span noScanLabel = new Span();
     private final TabSheet leftTabSheet = new TabSheet();
     private Tab transcriptionTab;
     private Tab scanTab;
-    private VerticalLayout scanPane;
+    private ScanViewerPanel scanViewerPanel;
 
     private final Span statusBadge = new Span();
     private final Span totalScoreBadge = new Span();
@@ -95,6 +91,8 @@ public class ReviewDialog extends Dialog {
     private final Button toggleEditTranscriptionBtn = new Button();
     private boolean editingTranscription = false;
     private List<LanguageError> currentLanguageErrors = List.of();
+    private List<ScanLineMarker> currentLineMarkers = List.of();
+    private String currentStudentLabel = "";
     private String activeAnswerExcerpt = null;
     private final VerticalLayout taskCardsContainer = new VerticalLayout();
     private final VerticalLayout rubricContainer = new VerticalLayout();
@@ -109,8 +107,6 @@ public class ReviewDialog extends Dialog {
     private RubricDefinition currentRubric;
     private StudentWork currentWork;
     private List<StudentWorkPage> pages = List.of();
-    private int pageIndex;
-    private int zoomPercent = 100;
     private Runnable onSaved;
     private Function<UUID, Boolean> openNextHandler;
     private boolean loadingWork;
@@ -189,25 +185,26 @@ public class ReviewDialog extends Dialog {
         this.openNextHandler = openNextHandler;
         this.navigateWorkHandler = navigateWorkHandler;
         this.openNextCheckbox.setVisible(openNextHandler != null);
-        this.pageIndex = 0;
-        this.zoomPercent = 100;
         this.loadingWork = true;
         this.dirty = false;
 
         try {
             String fallbackLabel = student != null ? student.formatTeacherLabel() : String.valueOf(work.getStudentId());
+            this.currentStudentLabel = fallbackLabel;
             updateHeaderNavigation(work, fallbackLabel, navItems);
+
+            this.currentLanguageErrors = LanguageErrorMetrics.parseErrors(work.getLanguageErrorsJson());
+            this.currentLineMarkers = LanguageErrorMetrics.parseLineMarkers(work.getScanLineMarkersJson());
 
             pages = assignmentService.findPages(work.getId());
             updateLeftTabs(!pages.isEmpty());
-            showPage(0);
+            scanViewerPanel.setData(pages, currentLanguageErrors, currentLineMarkers, 0, 100);
 
             statusBadge.setText(getTranslation("exams.status." + work.getStatus().name()));
             tokenInfo.setText(work.getModelUsed() != null
                     ? work.getModelUsed() + " · " + (work.getPromptTokens() + work.getCompletionTokens()) + " Tokens"
                     : "");
 
-            this.currentLanguageErrors = LanguageErrorMetrics.parseErrors(work.getLanguageErrorsJson());
             this.editingTranscription = false;
             this.activeAnswerExcerpt = null;
             recognizedTextArea.setValue(work.getRecognizedText() != null ? work.getRecognizedText() : "");
@@ -342,8 +339,19 @@ public class ReviewDialog extends Dialog {
         return row;
     }
 
-    private TabSheet createLeftTabbedPane() {
+    private Component createLeftTabbedPane() {
         leftTabSheet.setSizeFull();
+
+        quotientInfoSpan.addClassNames(LumoUtility.FontSize.XSMALL, LumoUtility.TextColor.SECONDARY);
+        languageCorrectnessBadge.getElement().getThemeList().add("badge pill small");
+
+        HorizontalLayout quotientBar = new HorizontalLayout(quotientInfoSpan, languageCorrectnessBadge);
+        quotientBar.setWidthFull();
+        quotientBar.setDefaultVerticalComponentAlignment(Alignment.CENTER);
+        quotientBar.getStyle()
+                .set("flex-wrap", "wrap")
+                .set("padding", "var(--lumo-space-xs) var(--lumo-space-s) 0 var(--lumo-space-s)");
+        quotientBar.expand(quotientInfoSpan);
 
         recognizedTextArea.setSizeFull();
         recognizedTextArea.getStyle().set("min-height", "0");
@@ -360,9 +368,6 @@ public class ReviewDialog extends Dialog {
                 .set("line-height", "1.6")
                 .set("font-size", "var(--lumo-font-size-m)");
 
-        quotientInfoSpan.addClassNames(LumoUtility.FontSize.XSMALL, LumoUtility.TextColor.SECONDARY);
-        languageCorrectnessBadge.getElement().getThemeList().add("badge pill small");
-
         toggleEditTranscriptionBtn.setIcon(VaadinIcon.EDIT.create());
         toggleEditTranscriptionBtn.addThemeVariants(ButtonVariant.LUMO_TERTIARY_INLINE);
         toggleEditTranscriptionBtn.addClickListener(e -> {
@@ -372,23 +377,29 @@ public class ReviewDialog extends Dialog {
 
         Button expandTranscriptionBtn = createExpandButton(
                 recognizedTextArea, getTranslation("exams.review.field.recognized-text"));
-        HorizontalLayout quotientBar = new HorizontalLayout(
-                quotientInfoSpan, languageCorrectnessBadge, toggleEditTranscriptionBtn, expandTranscriptionBtn);
-        quotientBar.setWidthFull();
-        quotientBar.setDefaultVerticalComponentAlignment(Alignment.CENTER);
-        quotientBar.getStyle().set("flex-wrap", "wrap");
-        quotientBar.expand(quotientInfoSpan);
+        HorizontalLayout transcriptionToolbar = new HorizontalLayout(
+                toggleEditTranscriptionBtn, expandTranscriptionBtn);
+        transcriptionToolbar.setWidthFull();
+        transcriptionToolbar.setDefaultVerticalComponentAlignment(Alignment.CENTER);
+        transcriptionToolbar.setJustifyContentMode(JustifyContentMode.END);
 
-        VerticalLayout transcriptionPane = new VerticalLayout(quotientBar, highlightedTextDiv, recognizedTextArea);
+        VerticalLayout transcriptionPane = new VerticalLayout(
+                transcriptionToolbar, highlightedTextDiv, recognizedTextArea);
         transcriptionPane.setSizeFull();
         transcriptionPane.setPadding(true);
         transcriptionPane.setSpacing(true);
         transcriptionPane.expand(highlightedTextDiv, recognizedTextArea);
 
-        scanPane = createScanViewerPane();
+        scanViewerPanel = new ScanViewerPanel(true);
         transcriptionTab = leftTabSheet.add(getTranslation("exams.review.tab.transcription"), transcriptionPane);
-        scanTab = leftTabSheet.add(getTranslation("exams.review.tab.scan"), scanPane);
-        return leftTabSheet;
+        scanTab = leftTabSheet.add(getTranslation("exams.review.tab.scan"), scanViewerPanel);
+
+        VerticalLayout leftContainer = new VerticalLayout(quotientBar, leftTabSheet);
+        leftContainer.setSizeFull();
+        leftContainer.setPadding(false);
+        leftContainer.setSpacing(false);
+        leftContainer.expand(leftTabSheet);
+        return leftContainer;
     }
 
     private void refreshTranscriptionHighlightAndQuotient() {
@@ -468,7 +479,7 @@ public class ReviewDialog extends Dialog {
         applyTranscriptionMode();
         if (hasScanPages) {
             if (scanTab == null) {
-                scanTab = leftTabSheet.add(getTranslation("exams.review.tab.scan"), scanPane);
+                scanTab = leftTabSheet.add(getTranslation("exams.review.tab.scan"), scanViewerPanel);
             }
             leftTabSheet.setSelectedTab(scanTab);
         } else {
@@ -480,34 +491,38 @@ public class ReviewDialog extends Dialog {
         }
     }
 
-    private VerticalLayout createScanViewerPane() {
-        prevPageBtn.addClickListener(e -> showPage(pageIndex - 1));
-        nextPageBtn.addClickListener(e -> showPage(pageIndex + 1));
+    private void openMaximizedScanDialog() {
+        Dialog zoomDialog = new Dialog();
+        String title = getTranslation("exams.review.tab.scan");
+        if (currentStudentLabel != null && !currentStudentLabel.isBlank()) {
+            title = title + " — " + currentStudentLabel;
+        }
+        zoomDialog.setHeaderTitle(title);
+        zoomDialog.setWidth("96vw");
+        zoomDialog.setHeight("94vh");
+        zoomDialog.setCloseOnEsc(true);
 
-        Button zoomOutBtn = new Button(VaadinIcon.SEARCH_MINUS.create(), e -> adjustZoom(-20));
-        Button zoomResetBtn = new Button("100%", e -> setZoom(100));
-        Button zoomInBtn = new Button(VaadinIcon.SEARCH_PLUS.create(), e -> adjustZoom(20));
+        ScanViewerPanel modalViewer = new ScanViewerPanel(false);
+        modalViewer.setData(
+                pages,
+                currentLanguageErrors,
+                currentLineMarkers,
+                scanViewerPanel.getPageIndex(),
+                scanViewerPanel.getZoomPercent());
+        zoomDialog.add(modalViewer);
 
-        HorizontalLayout toolbar = new HorizontalLayout(
-                prevPageBtn, pageIndicator, nextPageBtn, zoomOutBtn, zoomLabel, zoomResetBtn, zoomInBtn);
-        toolbar.setWidthFull();
-        toolbar.setDefaultVerticalComponentAlignment(Alignment.CENTER);
-        toolbar.getStyle().set("flex-wrap", "wrap");
-
-        noScanLabel.setText(getTranslation("exams.scans.empty"));
-        noScanLabel.addClassNames(LumoUtility.TextColor.SECONDARY);
-
-        Div imageBox = new Div(noScanLabel, scanImage);
-        imageBox.setWidthFull();
-        imageBox.getStyle().set("overflow", "auto");
-        imageBox.getStyle().set("flex", "1 1 auto");
-
-        VerticalLayout left = new VerticalLayout(toolbar, imageBox);
-        left.setSizeFull();
-        left.setPadding(false);
-        left.setSpacing(true);
-        left.expand(imageBox);
-        return left;
+        Button closeBtn = new Button(getTranslation("ui.dialog.close"), e -> {
+            scanViewerPanel.setData(
+                    pages,
+                    currentLanguageErrors,
+                    currentLineMarkers,
+                    modalViewer.getPageIndex(),
+                    modalViewer.getZoomPercent());
+            zoomDialog.close();
+        });
+        closeBtn.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        zoomDialog.getFooter().add(closeBtn);
+        zoomDialog.open();
     }
 
     private VerticalLayout createEvaluationFormPane() {
@@ -573,37 +588,353 @@ public class ReviewDialog extends Dialog {
         }
     }
 
-    private void showPage(int index) {
-        boolean hasPages = !pages.isEmpty();
-        prevPageBtn.setEnabled(hasPages && index > 0);
-        nextPageBtn.setEnabled(hasPages && index < pages.size() - 1);
-        scanImage.setVisible(hasPages);
-        noScanLabel.setVisible(!hasPages);
+    private final class ScanViewerPanel extends VerticalLayout {
 
-        if (!hasPages) {
-            pageIndicator.setText("0 / 0");
-            return;
+        private final Button prevBtn = new Button(VaadinIcon.ARROW_LEFT.create());
+        private final Span pageIndicator = new Span();
+        private final Button nextBtn = new Button(VaadinIcon.ARROW_RIGHT.create());
+        private final Span zoomLabel = new Span("100%");
+        private final Span noScanLabel = new Span();
+        private final Div pagesContainer = new Div();
+        private final Div scrollBox = new Div();
+        private final List<Div> pageStages = new ArrayList<>();
+
+        private List<StudentWorkPage> viewerPages = List.of();
+        private List<LanguageError> viewerErrors = List.of();
+        private List<ScanLineMarker> viewerLineMarkers = List.of();
+        private int currentPageIndex;
+        private int currentZoomPercent = 100;
+
+        ScanViewerPanel(boolean expandable) {
+            setSizeFull();
+            setPadding(false);
+            setSpacing(true);
+
+            prevBtn.addClickListener(e -> scrollToPage(currentPageIndex - 1, true));
+            nextBtn.addClickListener(e -> scrollToPage(currentPageIndex + 1, true));
+
+            Button zoomOutBtn = new Button(VaadinIcon.SEARCH_MINUS.create(), e -> adjustZoom(-20));
+            Button zoomResetBtn = new Button("100%", e -> setZoom(100));
+            Button zoomInBtn = new Button(VaadinIcon.SEARCH_PLUS.create(), e -> adjustZoom(20));
+
+            HorizontalLayout toolbar = new HorizontalLayout(
+                    prevBtn, pageIndicator, nextBtn, zoomOutBtn, zoomLabel, zoomResetBtn, zoomInBtn);
+            toolbar.setWidthFull();
+            toolbar.setDefaultVerticalComponentAlignment(Alignment.CENTER);
+            toolbar.getStyle().set("flex-wrap", "wrap");
+
+            if (expandable) {
+                Button expandBtn = new Button(VaadinIcon.EXPAND_SQUARE.create(), e -> openMaximizedScanDialog());
+                String tooltip = getTranslation("exams.review.button.expand");
+                expandBtn.setTooltipText(tooltip);
+                expandBtn.setAriaLabel(tooltip);
+                expandBtn.addThemeVariants(ButtonVariant.LUMO_SMALL, ButtonVariant.LUMO_TERTIARY_INLINE);
+                expandBtn.getStyle().set("margin-inline-start", "auto");
+                toolbar.add(expandBtn);
+            }
+
+            noScanLabel.setText(getTranslation("exams.scans.empty"));
+            noScanLabel.addClassNames(LumoUtility.TextColor.SECONDARY);
+
+            pagesContainer.getStyle()
+                    .set("display", "flex")
+                    .set("flex-direction", "column")
+                    .set("gap", "16px")
+                    .set("margin", "0 auto");
+
+            scrollBox.add(noScanLabel, pagesContainer);
+            scrollBox.setWidthFull();
+            scrollBox.getStyle()
+                    .set("overflow", "auto")
+                    .set("flex", "1 1 auto");
+
+            scrollBox.getElement().addEventListener("visible-page", e -> {
+                int idx = e.getEventData().get("event.detail.page").asInt(0);
+                updatePageIndicator(idx);
+            }).addEventData("event.detail.page");
+
+            scrollBox.getElement().executeJs("""
+                    const box = this;
+                    let raf = 0;
+                    let lastIdx = -1;
+                    box.addEventListener('scroll', () => {
+                        if (raf) return;
+                        raf = requestAnimationFrame(() => {
+                            raf = 0;
+                            const stages = box.querySelectorAll('.scan-page-stage');
+                            if (!stages.length) return;
+                            const boxRect = box.getBoundingClientRect();
+                            const anchorY = boxRect.top + boxRect.height * 0.35;
+                            let bestIdx = 0;
+                            let bestDist = Infinity;
+                            stages.forEach((st, i) => {
+                                const r = st.getBoundingClientRect();
+                                const center = (r.top + r.bottom) / 2;
+                                const dist = Math.abs(center - anchorY);
+                                if (dist < bestDist) {
+                                    bestDist = dist;
+                                    bestIdx = i;
+                                }
+                            });
+                            if (bestIdx !== lastIdx) {
+                                lastIdx = bestIdx;
+                                box.dispatchEvent(new CustomEvent('visible-page', { detail: { page: bestIdx } }));
+                            }
+                        });
+                    }, { passive: true });
+                    """);
+
+            add(toolbar, scrollBox);
+            expand(scrollBox);
         }
-        pageIndex = Math.max(0, Math.min(index, pages.size() - 1));
-        pageIndicator.setText((pageIndex + 1) + " / " + pages.size());
-        setZoom(zoomPercent);
 
-        try {
-            byte[] png = scanStorageService.readImageBytes(pages.get(pageIndex).getStoragePath());
-            scanImage.setSrc("data:image/png;base64," + Base64.getEncoder().encodeToString(png));
-        } catch (IOException ex) {
-            scanImage.setSrc("");
+        void setData(
+                List<StudentWorkPage> pages,
+                List<LanguageError> errors,
+                List<ScanLineMarker> lineMarkers,
+                int pageIndex,
+                int zoomPercent) {
+            this.viewerPages = pages != null ? pages : List.of();
+            this.viewerErrors = errors != null ? errors : List.of();
+            this.viewerLineMarkers = lineMarkers != null ? lineMarkers : List.of();
+            this.currentZoomPercent = Math.max(40, Math.min(260, zoomPercent));
+            rebuildAllPages(pageIndex);
         }
-    }
 
-    private void adjustZoom(int delta) {
-        setZoom(Math.max(40, Math.min(260, zoomPercent + delta)));
-    }
+        int getPageIndex() {
+            return currentPageIndex;
+        }
 
-    private void setZoom(int percent) {
-        this.zoomPercent = percent;
-        zoomLabel.setText(percent + "%");
-        scanImage.setWidth(percent + "%");
+        int getZoomPercent() {
+            return currentZoomPercent;
+        }
+
+        private void rebuildAllPages(int targetPageIndex) {
+            pagesContainer.removeAll();
+            pageStages.clear();
+
+            boolean hasPages = !viewerPages.isEmpty();
+            pagesContainer.setVisible(hasPages);
+            noScanLabel.setVisible(!hasPages);
+
+            if (!hasPages) {
+                currentPageIndex = 0;
+                updatePageIndicator(0);
+                return;
+            }
+
+            setZoom(currentZoomPercent);
+            for (StudentWorkPage page : viewerPages) {
+                Div stage = buildPageStage(page);
+                pageStages.add(stage);
+                pagesContainer.add(stage);
+            }
+
+            int clamped = Math.max(0, Math.min(targetPageIndex, viewerPages.size() - 1));
+            updatePageIndicator(clamped);
+            scrollToPage(clamped, false);
+        }
+
+        private Div buildPageStage(StudentWorkPage page) {
+            Div leftGutter = new Div();
+            leftGutter.getStyle()
+                    .set("width", "34px")
+                    .set("flex-shrink", "0")
+                    .set("position", "relative")
+                    .set("user-select", "none");
+
+            Image scanImage = new Image();
+            scanImage.getStyle()
+                    .set("width", "100%")
+                    .set("height", "auto")
+                    .set("display", "block");
+            try {
+                byte[] png = scanStorageService.readImageBytes(page.getStoragePath());
+                scanImage.setSrc("data:image/png;base64," + Base64.getEncoder().encodeToString(png));
+            } catch (IOException ex) {
+                scanImage.setSrc("");
+            }
+
+            Div underlineOverlay = new Div();
+            underlineOverlay.getStyle()
+                    .set("position", "absolute")
+                    .set("inset", "0")
+                    .set("pointer-events", "none");
+
+            Div pageBox = new Div(scanImage, underlineOverlay);
+            pageBox.getStyle()
+                    .set("flex", "1 1 auto")
+                    .set("position", "relative");
+
+            Div rightGutter = new Div();
+            rightGutter.getStyle()
+                    .set("width", "48px")
+                    .set("flex-shrink", "0")
+                    .set("position", "relative")
+                    .set("border-left", "1px dashed var(--lumo-contrast-15pct)");
+
+            renderPageAnnotations(page.getPageNumber(), leftGutter, underlineOverlay, rightGutter);
+
+            Div stage = new Div(leftGutter, pageBox, rightGutter);
+            stage.addClassName("scan-page-stage");
+            stage.setWidthFull();
+            stage.getStyle()
+                    .set("display", "flex")
+                    .set("align-items", "stretch")
+                    .set("border", "1px solid var(--lumo-contrast-15pct)")
+                    .set("border-radius", "var(--lumo-border-radius-s)");
+            return stage;
+        }
+
+        private void scrollToPage(int index, boolean smooth) {
+            if (pageStages.isEmpty()) {
+                return;
+            }
+            int clamped = Math.max(0, Math.min(index, pageStages.size() - 1));
+            updatePageIndicator(clamped);
+            String behavior = smooth ? "smooth" : "auto";
+            pageStages.get(clamped).getElement().executeJs(
+                    "this.scrollIntoView({ behavior: $0, block: 'start' });", behavior);
+        }
+
+        private void updatePageIndicator(int index) {
+            if (viewerPages.isEmpty()) {
+                currentPageIndex = 0;
+                pageIndicator.setText("0 / 0");
+                prevBtn.setEnabled(false);
+                nextBtn.setEnabled(false);
+                return;
+            }
+            currentPageIndex = Math.max(0, Math.min(index, viewerPages.size() - 1));
+            pageIndicator.setText((currentPageIndex + 1) + " / " + viewerPages.size());
+            prevBtn.setEnabled(currentPageIndex > 0);
+            nextBtn.setEnabled(currentPageIndex < viewerPages.size() - 1);
+        }
+
+        private void renderPageAnnotations(
+                int pageNumber,
+                Div leftGutter,
+                Div underlineOverlay,
+                Div rightGutter) {
+            for (ScanLineMarker marker : viewerLineMarkers) {
+                if (marker.page() != pageNumber) {
+                    continue;
+                }
+                Span numLabel = new Span(String.valueOf(marker.line()));
+                numLabel.getStyle()
+                        .set("position", "absolute")
+                        .set("top", formatPercent(marker.y() / 10.0))
+                        .set("right", "6px")
+                        .set("transform", "translateY(-50%)")
+                        .set("font-size", "var(--lumo-font-size-xs)")
+                        .set("color", "var(--lumo-secondary-text-color)")
+                        .set("font-variant-numeric", "tabular-nums")
+                        .set("line-height", "1");
+                leftGutter.add(numLabel);
+            }
+
+            List<LanguageError> pageErrors = viewerErrors.stream()
+                    .filter(e -> e != null && e.hasScanBox() && e.page() == pageNumber)
+                    .sorted(Comparator.comparingDouble(e -> (e.yMin() + e.yMax()) / 2.0))
+                    .toList();
+
+            double lastLineY = -100.0;
+            int wholeSlot = 0;
+            int halfSlot = 0;
+
+            for (LanguageError error : pageErrors) {
+                String color = LanguageErrorMetrics.colorFor(error);
+                String tooltip = LanguageErrorMetrics.tooltipFor(error);
+
+                Div underline = new Div();
+                underline.getStyle()
+                        .set("position", "absolute")
+                        .set("top", formatPercent(error.yMin() / 10.0))
+                        .set("left", formatPercent(error.xMin() / 10.0))
+                        .set("width", formatPercent(Math.max(1.0, (error.xMax() - error.xMin()) / 10.0)))
+                        .set("height", formatPercent(Math.max(1.2, (error.yMax() - error.yMin()) / 10.0)))
+                        .set("border-bottom", "2.5px " + (error.isPunctuation() ? "dotted" : "solid") + " " + color)
+                        .set("box-sizing", "border-box")
+                        .set("pointer-events", "auto")
+                        .set("cursor", "help");
+                if (!tooltip.isEmpty()) {
+                    underline.getElement().setAttribute("title", tooltip);
+                }
+                underlineOverlay.add(underline);
+
+                double weight = error.effectiveWeight();
+                if (weight <= 0.0) {
+                    continue;
+                }
+
+                double yCenter = (error.yMin() + error.yMax()) / 2.0;
+                if (Math.abs(yCenter - lastLineY) >= 22.0) {
+                    wholeSlot = 0;
+                    halfSlot = 0;
+                }
+                lastLineY = yCenter;
+
+                Div tickHitbox = new Div();
+                tickHitbox.getStyle()
+                        .set("position", "absolute")
+                        .set("top", formatPercent(yCenter / 10.0))
+                        .set("display", "flex")
+                        .set("align-items", "center")
+                        .set("justify-content", "center")
+                        .set("cursor", "help");
+                if (!tooltip.isEmpty()) {
+                    tickHitbox.getElement().setAttribute("title", tooltip);
+                }
+
+                Div stroke = new Div();
+                if (weight >= 1.0) {
+                    // Whole error: vertical stroke (|), side-by-side if multiple on same line
+                    int leftPx = (halfSlot > 0 ? 24 : 6) + (wholeSlot % 3) * 8;
+                    wholeSlot++;
+                    tickHitbox.getStyle()
+                            .set("left", leftPx + "px")
+                            .set("width", "10px")
+                            .set("height", "18px")
+                            .set("transform", "translateY(-50%)");
+                    stroke.getStyle()
+                            .set("width", "3px")
+                            .set("height", "16px")
+                            .set("background-color", color)
+                            .set("border-radius", "1px");
+                } else {
+                    // Half error: horizontal stroke (—), stacked vertically on same line
+                    int leftPx = 6 + (wholeSlot > 0 ? Math.min(wholeSlot, 3) * 8 + 2 : 0);
+                    int yOffsetPx = halfSlot * 7;
+                    halfSlot++;
+                    tickHitbox.getStyle()
+                            .set("left", leftPx + "px")
+                            .set("width", "16px")
+                            .set("height", "7px")
+                            .set("transform", "translateY(calc(-50% + " + yOffsetPx + "px))");
+                    stroke.getStyle()
+                            .set("width", "14px")
+                            .set("height", "3px")
+                            .set("background-color", color)
+                            .set("border-radius", "1px");
+                }
+                tickHitbox.add(stroke);
+                rightGutter.add(tickHitbox);
+            }
+        }
+
+        private void adjustZoom(int delta) {
+            setZoom(Math.max(40, Math.min(260, currentZoomPercent + delta)));
+        }
+
+        private void setZoom(int percent) {
+            this.currentZoomPercent = percent;
+            zoomLabel.setText(percent + "%");
+            pagesContainer.setWidth(percent + "%");
+        }
+
+        private String formatPercent(double value) {
+            return String.format(Locale.ROOT, "%.2f%%", value);
+        }
     }
 
     private void updateTotalScore() {

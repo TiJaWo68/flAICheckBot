@@ -26,6 +26,7 @@ import de.in.fcb.exams.RedactionBox;
 import de.in.fcb.exams.RubricCriterion;
 import de.in.fcb.exams.RubricDefinition;
 import de.in.fcb.exams.RubricRating;
+import de.in.fcb.exams.ScanLineMarker;
 import de.in.fcb.exams.TaskEvaluation;
 import de.in.fcb.exams.TestDefinition;
 import de.in.fcb.exams.TestTask;
@@ -489,7 +490,8 @@ public class AiClient {
                 - "grammar_major" (weight 1.0): severe grammar errors
                 - "lexis_major" (weight 1.0): severe lexical/word-choice errors or severe omissions (missing words)
                 - "punctuation" (weight 0.0): punctuation errors (highlighted for the teacher, NOT counted in the error quotient)
-                Use the exact erroneous word/short phrase (or adjacent word for an omission/punctuation) as "excerpt", plus "type", "weight", and a brief "correction" written __LANG__.
+                Use the exact erroneous word/short phrase (or adjacent word for an omission/punctuation) as "excerpt", plus "type", "weight", a brief "correction" written __LANG__, the 1-based "page" index, and "box": [yMin, xMin, yMax, xMax] in normalized 0..1000 coordinates tightly framing the erroneous word/phrase on that page image.
+                Additionally, include "lineMarkers": an array marking every 5th handwritten line (line 5, 10, 15, ... continuously across pages) with {"page": 1, "line": 5, "y": 240} using normalized 0..1000 vertical coordinates on that page.
                 IMPORTANT: Do NOT mention the error quotient (Fehlerquotient) or percentages derived from it in "overallFeedback" or any task's "feedback" — error-quotient metrics are strictly for internal teacher display, never for student feedback.
                 If a Rubric is provided in the prompt, also evaluate every rubric criterion in "rubricRatings" using integer rating 1 (best / left) to scaleSteps (worst / right).
                 Return ONLY valid JSON matching this schema:
@@ -519,7 +521,16 @@ public class AiClient {
                       "excerpt": "exact erroneous word or short phrase from recognizedText",
                       "type": "orthography",
                       "weight": 0.5,
-                      "correction": "brief correction __LANG__"
+                      "correction": "brief correction __LANG__",
+                      "page": 1,
+                      "box": [210, 145, 235, 260]
+                    }
+                  ],
+                  "lineMarkers": [
+                    {
+                      "page": 1,
+                      "line": 5,
+                      "y": 240
                     }
                   ]
                 }
@@ -610,7 +621,16 @@ public class AiClient {
                       "excerpt": "exact erroneous word or short phrase from recognizedText",
                       "type": "orthography",
                       "weight": 0.5,
-                      "correction": "brief correction __LANG__"
+                      "correction": "brief correction __LANG__",
+                      "page": 1,
+                      "box": [210, 145, 235, 260]
+                    }
+                  ],
+                  "lineMarkers": [
+                    {
+                      "page": 1,
+                      "line": 5,
+                      "y": 240
                     }
                   ]
                 }
@@ -907,7 +927,8 @@ public class AiClient {
                 completionTokens,
                 modelUsed,
                 List.copyOf(rubricRatings),
-                parseLanguageErrors(parsed.path("languageErrors")));
+                parseLanguageErrors(parsed.path("languageErrors")),
+                parseLineMarkers(parsed.path("lineMarkers")));
     }
 
     private List<LanguageError> parseLanguageErrors(JsonNode errorsNode) {
@@ -923,10 +944,50 @@ public class AiClient {
                 Double weight = entry.hasNonNull("weight")
                         ? entry.get("weight").asDouble()
                         : LanguageError.defaultWeightForType(type);
-                result.add(new LanguageError(excerpt, type, correction, weight));
+                Integer page = entry.hasNonNull("page") ? entry.get("page").asInt() : null;
+                Double yMin = null;
+                Double xMin = null;
+                Double yMax = null;
+                Double xMax = null;
+                JsonNode boxNode = entry.path("box");
+                if (boxNode.isArray() && boxNode.size() == 4) {
+                    double b0 = clampCoord(boxNode.get(0).asDouble(-1));
+                    double b1 = clampCoord(boxNode.get(1).asDouble(-1));
+                    double b2 = clampCoord(boxNode.get(2).asDouble(-1));
+                    double b3 = clampCoord(boxNode.get(3).asDouble(-1));
+                    if (b0 >= 0 && b1 >= 0 && b2 >= b0 && b3 >= b1) {
+                        yMin = b0;
+                        xMin = b1;
+                        yMax = b2;
+                        xMax = b3;
+                    }
+                }
+                result.add(new LanguageError(excerpt, type, correction, weight, page, yMin, xMin, yMax, xMax));
             }
         }
         return List.copyOf(result);
+    }
+
+    private List<ScanLineMarker> parseLineMarkers(JsonNode markersNode) {
+        List<ScanLineMarker> result = new ArrayList<>();
+        if (markersNode != null && markersNode.isArray()) {
+            for (JsonNode entry : markersNode) {
+                int page = entry.path("page").asInt(0);
+                int line = entry.path("line").asInt(0);
+                double y = clampCoord(entry.path("y").asDouble(-1));
+                if (page >= 1 && line >= 1 && y >= 0) {
+                    result.add(new ScanLineMarker(page, line, y));
+                }
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private static double clampCoord(double value) {
+        if (value < 0.0 || Double.isNaN(value) || Double.isInfinite(value)) {
+            return -1.0;
+        }
+        return Math.min(1000.0, value);
     }
 
     RubricDefinition parseExtractedRubricResponse(String rawResponse) throws IOException {

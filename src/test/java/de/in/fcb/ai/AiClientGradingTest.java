@@ -247,4 +247,36 @@ class AiClientGradingTest {
         assertThat(result.rubricRatings().get(0).code()).isEqualTo("1.1");
         assertThat(result.rubricRatings().get(0).rating()).isEqualTo(2);
     }
+
+    @Test
+    void parsesScanBoxesAndLineMarkersFromGradingResponse() throws Exception {
+        String gradingJson = """
+                {
+                  "usage": {"prompt_tokens": 120, "completion_tokens": 60},
+                  "choices": [
+                    {
+                      "message": {
+                        "content": "{\\"recognizedText\\":\\"He go to schol.\\",\\"overallFeedback\\":\\"Gut.\\",\\"tasks\\":[{\\"position\\":1,\\"taskTitle\\":\\"Inhalt\\",\\"recognizedAnswer\\":\\"Text\\",\\"awardedPoints\\":16,\\"maxPoints\\":20,\\"feedback\\":\\"Gut\\",\\"errorAnnotations\\":\\"\\"}],\\"languageErrors\\":[{\\"excerpt\\":\\"go\\",\\"type\\":\\"grammar_major\\",\\"weight\\":1.0,\\"correction\\":\\"goes\\",\\"page\\":1,\\"box\\":[150,200,175,245]},{\\"excerpt\\":\\"schol\\",\\"type\\":\\"orthography\\",\\"weight\\":0.5,\\"correction\\":\\"school\\",\\"page\\":1,\\"box\\":[150,310,175,390]}],\\"lineMarkers\\":[{\\"page\\":1,\\"line\\":5,\\"y\\":220},{\\"page\\":1,\\"line\\":10,\\"y\\":430}]}"
+                      }
+                    }
+                  ]
+                }
+                """;
+        TestTask task = new TestTask();
+        task.setPosition(1);
+        task.setTitle("Inhalt");
+        task.setMaxPoints(new BigDecimal("20.00"));
+
+        GradingResult result = aiClient.parseGradingResponse(gradingJson, List.of(task), "gemini-3.8-flash");
+        assertThat(result.languageErrors()).hasSize(2);
+        assertThat(result.languageErrors().get(0).hasScanBox()).isTrue();
+        assertThat(result.languageErrors().get(0).page()).isEqualTo(1);
+        assertThat(result.languageErrors().get(0).yMin()).isEqualTo(150.0);
+        assertThat(result.languageErrors().get(0).xMax()).isEqualTo(245.0);
+
+        assertThat(result.scanLineMarkers()).hasSize(2);
+        assertThat(result.scanLineMarkers().get(0).line()).isEqualTo(5);
+        assertThat(result.scanLineMarkers().get(0).y()).isEqualTo(220.0);
+        assertThat(result.scanLineMarkers().get(1).line()).isEqualTo(10);
+    }
 }
