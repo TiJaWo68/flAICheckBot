@@ -77,7 +77,6 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
     private final Span kpiSummary = new Span();
     private final ComboBox<StudentWorkStatus> statusFilter = new ComboBox<>();
     private final Button batchGradeButton = new Button();
-    private final Button regradeAllButton = new Button();
     private final Button bulkImportButton = new Button();
     private final Checkbox feedbackTargetLangCheckbox = new Checkbox();
     private final Span missingTasksBanner = new Span();
@@ -96,6 +95,8 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
     private Map<UUID, Student> studentsById = Map.of();
     private List<StudentWork> allWorks = List.of();
     private List<UUID> reviewOrderWorkIds = List.of();
+    private boolean batchRunning;
+    private boolean regradeMode;
 
     public EvaluationView(
             AssignmentService assignmentService,
@@ -188,15 +189,9 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         statusFilter.setClearButtonVisible(true);
         statusFilter.addValueChangeListener(e -> applyFilter());
 
-        batchGradeButton.setText(getTranslation("exams.evaluation.button.batch-grade"));
-        batchGradeButton.setIcon(VaadinIcon.MAGIC.create());
-        batchGradeButton.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
-        batchGradeButton.addClickListener(e -> runBatchGrading(false));
-
-        regradeAllButton.setText(getTranslation("exams.evaluation.button.regrade-all"));
-        regradeAllButton.setIcon(VaadinIcon.REFRESH.create());
-        regradeAllButton.addThemeVariants(ButtonVariant.LUMO_CONTRAST);
-        regradeAllButton.addClickListener(e -> runBatchGrading(true));
+        batchGradeButton.setDisableOnClick(true);
+        batchGradeButton.addClickListener(e -> runBatchGrading(regradeMode));
+        updateBatchGradeButton(false, false);
 
         bulkImportButton.setText(getTranslation("exams.evaluation.button.bulk-import"));
         bulkImportButton.setIcon(VaadinIcon.UPLOAD.create());
@@ -223,7 +218,7 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
                 getTranslation("exams.evaluation.button.export-csv"), VaadinIcon.TABLE, false);
 
         HorizontalLayout bar = new HorizontalLayout(
-                statusFilter, bulkImportButton, batchGradeButton, regradeAllButton,
+                statusFilter, bulkImportButton, batchGradeButton,
                 feedbackTargetLangCheckbox, pdfAnchor, csvAnchor);
         bar.setWidthFull();
         bar.setDefaultVerticalComponentAlignment(Alignment.CENTER);
@@ -465,12 +460,16 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
     }
 
     private void runBatchGrading(boolean includeAlreadyGraded) {
-        if (assignment == null) {
+        if (assignment == null || batchRunning) {
             return;
         }
         UI ui = UI.getCurrent();
+        batchRunning = true;
         batchGradeButton.setEnabled(false);
-        regradeAllButton.setEnabled(false);
+        if (includeAlreadyGraded) {
+            assignmentService.resetForRegrading(assignment.getId());
+            refresh();
+        }
         batchProgressBar.setVisible(true);
         batchProgressBar.setIndeterminate(true);
         batchProgressLabel.setVisible(true);
@@ -488,7 +487,7 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
                     refresh();
                 }),
                 () -> ui.access(() -> {
-                    batchGradeButton.setEnabled(true);
+                    batchRunning = false;
                     batchProgressBar.setVisible(false);
                     batchProgressLabel.setVisible(false);
                     refresh();
@@ -507,7 +506,10 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         missingTasksBanner.setVisible(definedTasks.isEmpty());
         allWorks = assignmentService.findWorks(assignment.getId());
         boolean anyGradeable = allWorks.stream().anyMatch(assignmentService::hasGradeableContent);
-        regradeAllButton.setEnabled(anyGradeable);
+        boolean anyUngraded = allWorks.stream().anyMatch(w ->
+                (w.getStatus() == StudentWorkStatus.UPLOADED || w.getStatus() == StudentWorkStatus.ERROR)
+                        && assignmentService.hasGradeableContent(w));
+        updateBatchGradeButton(anyGradeable, anyUngraded);
 
         long reviewed = allWorks.stream().filter(w -> w.getStatus() == StudentWorkStatus.REVIEWED).count();
         long aiGraded = allWorks.stream().filter(w -> w.getStatus() == StudentWorkStatus.AI_GRADED).count();
@@ -516,6 +518,21 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         kpiSummary.setText(getTranslation("exams.evaluation.kpi-summary",
                 aiGraded + reviewed, allWorks.size(), reviewed, tokens));
         applyFilter();
+    }
+
+    private void updateBatchGradeButton(boolean anyGradeable, boolean anyUngraded) {
+        this.regradeMode = anyGradeable && !anyUngraded;
+        batchGradeButton.removeThemeVariants(ButtonVariant.LUMO_PRIMARY, ButtonVariant.LUMO_CONTRAST);
+        if (regradeMode) {
+            batchGradeButton.setText(getTranslation("exams.evaluation.button.regrade-all"));
+            batchGradeButton.setIcon(VaadinIcon.REFRESH.create());
+            batchGradeButton.addThemeVariants(ButtonVariant.LUMO_CONTRAST);
+        } else {
+            batchGradeButton.setText(getTranslation("exams.evaluation.button.batch-grade"));
+            batchGradeButton.setIcon(VaadinIcon.MAGIC.create());
+            batchGradeButton.addThemeVariants(ButtonVariant.LUMO_PRIMARY);
+        }
+        batchGradeButton.setEnabled(anyGradeable && !batchRunning);
     }
 
     private void applyFilter() {

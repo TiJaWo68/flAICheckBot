@@ -366,8 +366,19 @@ public class AssignmentService {
             work.setRubricRatingsJson(RubricJsonCodec.serializeRatings(result.rubricRatings()));
         }
         work.setLanguageErrorsJson(LanguageErrorMetrics.serializeErrors(result.languageErrors()));
+        work.setScanLineMarkersJson(LanguageErrorMetrics.serializeLineMarkers(result.scanLineMarkers()));
         work.setStatus(StudentWorkStatus.AI_GRADED);
         return studentWorkRepository.save(work);
+    }
+
+    @Transactional
+    public void resetForRegrading(UUID assignmentId) {
+        for (StudentWork work : studentWorkRepository.findByAssignmentId(assignmentId)) {
+            if (hasGradeableContent(work) && work.getStatus() != StudentWorkStatus.NEW) {
+                work.setStatus(StudentWorkStatus.UPLOADED);
+                studentWorkRepository.save(work);
+            }
+        }
     }
 
     @Transactional
