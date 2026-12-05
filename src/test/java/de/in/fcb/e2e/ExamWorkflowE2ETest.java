@@ -350,8 +350,8 @@ class ExamWorkflowE2ETest {
                 scanDialog.getByRole(AriaRole.BUTTON, new Locator.GetByRoleOptions().setName("Schließen")).click();
 
                 page.getByRole(AriaRole.BUTTON,
-                        new Page.GetByRoleOptions().setName("Alle hochgeladenen per KI bewerten")).click();
-                assertThat(page.getByText("KI-bewertet").first()).isVisible();
+                        new Page.GetByRoleOptions().setName("Alle Arbeiten bewerten")).click();
+                assertThat(page.getByText("Bewertet", new Page.GetByTextOptions().setExact(true)).first()).isVisible();
 
                 page.getByTitle("Review & Korrektur (Split-View)").first().click();
                 Locator reviewDialog = page.locator("vaadin-dialog[opened]").last();
