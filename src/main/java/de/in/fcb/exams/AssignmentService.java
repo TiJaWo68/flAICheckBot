@@ -407,6 +407,18 @@ public class AssignmentService {
             List<TaskEvaluation> evaluations,
             List<RubricRating> rubricRatings,
             StudentWorkStatus newStatus) {
+        return updateReview(studentWorkId, recognizedText, overallFeedback, evaluations, rubricRatings, null, newStatus);
+    }
+
+    @Transactional
+    public StudentWork updateReview(
+            UUID studentWorkId,
+            String recognizedText,
+            String overallFeedback,
+            List<TaskEvaluation> evaluations,
+            List<RubricRating> rubricRatings,
+            List<LanguageError> languageErrors,
+            StudentWorkStatus newStatus) {
         StudentWork work = findWork(studentWorkId);
         List<TaskEvaluation> effectiveTasks = evaluations == null ? List.of() : evaluations;
         BigDecimal achieved = effectiveTasks.stream()
@@ -421,6 +433,9 @@ public class AssignmentService {
         work.setGradingJson(serializeTaskEvaluations(effectiveTasks));
         if (rubricRatings != null) {
             work.setRubricRatingsJson(RubricJsonCodec.serializeRatings(rubricRatings));
+        }
+        if (languageErrors != null) {
+            work.setLanguageErrorsJson(LanguageErrorMetrics.serializeErrors(languageErrors));
         }
         work.setAchievedPoints(achieved);
         if (max.signum() > 0) {

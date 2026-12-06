@@ -329,6 +329,34 @@ public class AiClient {
         return buildMultimodalPayload(config, systemPrompt, userText, pagePngBytes, 0.0);
     }
 
+    /**
+     * Reads the handwritten word(s) inside a small cropped scan selection image
+     * 1:1 verbatim (preserving spelling mistakes), returning an empty string if
+     * no legible text is present.
+     */
+    public String readHandwrittenSnippet(AiConfig config, byte[] croppedPngBytes) {
+        if (config == null || !config.isConfigured() || croppedPngBytes == null || croppedPngBytes.length == 0) {
+            return "";
+        }
+        try {
+            String systemPrompt = """
+                    Read the handwritten word(s) in the attached cropped image 1:1 verbatim (preserving any student spelling mistakes).
+                    Return ONLY valid JSON: {"text": "exact handwritten text or empty string if none"}
+                    """;
+            String requestJson = buildMultimodalPayload(
+                    config,
+                    systemPrompt,
+                    "Transcribe the handwritten word(s) in this selection.",
+                    List.of(croppedPngBytes),
+                    0.0);
+            String rawResponse = sendChatCompletionJson(config, requestJson);
+            JsonNode parsed = extractAssistantJson(objectMapper.readTree(rawResponse));
+            return parsed.path("text").asText("").trim();
+        } catch (Exception ex) {
+            return "";
+        }
+    }
+
     public record ScanPageHeaderAnalysis(
             int pageIndex,
             boolean newExamStart,
@@ -490,8 +518,9 @@ public class AiClient {
                 - "grammar_major" (weight 1.0): severe grammar errors
                 - "lexis_major" (weight 1.0): severe lexical/word-choice errors or severe omissions (missing words)
                 - "punctuation" (weight 0.0): punctuation errors (highlighted for the teacher, NOT counted in the error quotient)
-                Use the exact erroneous word/short phrase (or adjacent word for an omission/punctuation) as "excerpt", plus "type", "weight", a brief "correction" written __LANG__, the 1-based "page" index, and "box": [yMin, xMin, yMax, xMax] in normalized 0..1000 coordinates tightly framing the erroneous word/phrase on that page image.
-                Additionally, include "lineMarkers": an array marking every 5th handwritten line (line 5, 10, 15, ... continuously across pages) with {"page": 1, "line": 5, "y": 240} using normalized 0..1000 vertical coordinates on that page.
+                Use the exact erroneous word/short phrase (or adjacent word for an omission/punctuation) as "excerpt", plus "type", "weight", a brief "correction" written __LANG__, the 1-based "page" index, and "box": [yMin, xMin, yMax, xMax] in normalized 0..1000 coordinates of that exact page image.
+                CRITICAL BOUNDING BOX ACCURACY: [yMin, xMin, yMax, xMax] MUST tightly hug ONLY the actual handwritten ink strokes of that specific word/phrase on that page — NEVER include blank whitespace below the line and NEVER shift yMin/yMax down onto the next line. yMax must sit directly on the ink baseline of the letters of that word.
+                Additionally, include "lineMarkers": an array marking every 5th handwritten line per page (restarting at line 1 on each new page, so line 5, 10, 15, ... on page 1, and line 5, 10, 15, ... on page 2, etc.) with {"page": 1, "line": 5, "y": 240} using normalized 0..1000 vertical coordinates on that page.
                 IMPORTANT: Do NOT mention the error quotient (Fehlerquotient) or percentages derived from it in "overallFeedback" or any task's "feedback" — error-quotient metrics are strictly for internal teacher display, never for student feedback.
                 If a Rubric is provided in the prompt, also evaluate every rubric criterion in "rubricRatings" using integer rating 1 (best / left) to scaleSteps (worst / right).
                 Return ONLY valid JSON matching this schema:

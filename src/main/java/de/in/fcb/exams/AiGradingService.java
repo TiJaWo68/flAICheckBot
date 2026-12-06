@@ -1,8 +1,13 @@
 package de.in.fcb.exams;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+
+import javax.imageio.ImageIO;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -95,6 +100,41 @@ public class AiGradingService {
         } catch (Exception exception) {
             LOGGER.warn("AI grading failed for studentWork {}: {}", studentWorkId, exception.getMessage());
             return assignmentService.markGradingError(studentWorkId, exception.getMessage());
+        }
+    }
+
+    public String readScanSelection(
+            byte[] fullPagePngBytes,
+            double yMin,
+            double xMin,
+            double yMax,
+            double xMax) {
+        try {
+            AiConfig config = appSettingService.getAiConfig();
+            if (!config.isConfigured() || fullPagePngBytes == null || fullPagePngBytes.length == 0) {
+                return "";
+            }
+            BufferedImage full = ImageIO.read(new ByteArrayInputStream(fullPagePngBytes));
+            if (full == null) {
+                return "";
+            }
+            int w = full.getWidth();
+            int h = full.getHeight();
+            int padX = Math.max(6, w / 80);
+            int padY = Math.max(4, h / 120);
+            int x1 = Math.max(0, (int) Math.floor((xMin / 1000.0) * w) - padX);
+            int y1 = Math.max(0, (int) Math.floor((yMin / 1000.0) * h) - padY);
+            int x2 = Math.min(w, (int) Math.ceil((xMax / 1000.0) * w) + padX);
+            int y2 = Math.min(h, (int) Math.ceil((yMax / 1000.0) * h) + padY);
+            if (x2 <= x1 + 4 || y2 <= y1 + 4) {
+                return "";
+            }
+            BufferedImage cropped = full.getSubimage(x1, y1, x2 - x1, y2 - y1);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            ImageIO.write(cropped, "png", out);
+            return aiClient.readHandwrittenSnippet(config, out.toByteArray());
+        } catch (Exception ex) {
+            return "";
         }
     }
 }

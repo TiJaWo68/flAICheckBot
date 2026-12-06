@@ -36,6 +36,7 @@ import com.vaadin.flow.server.streams.DownloadHandler;
 import com.vaadin.flow.server.streams.DownloadResponse;
 import com.vaadin.flow.theme.lumo.LumoUtility;
 
+import de.in.fcb.exams.AiGradingService;
 import de.in.fcb.exams.Assignment;
 import de.in.fcb.exams.AssignmentExportService;
 import de.in.fcb.exams.AssignmentService;
@@ -104,6 +105,7 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
             TestDefinitionService testService,
             ScanStorageService scanStorageService,
             BatchGradingRunner batchGradingRunner,
+            AiGradingService aiGradingService,
             AssignmentExportService exportService,
             BulkScanImportService bulkImportService) {
         this.assignmentService = assignmentService;
@@ -114,7 +116,7 @@ public class EvaluationView extends VerticalLayout implements HasUrlParameter<St
         this.exportService = exportService;
 
         this.scanDialog = new ScanRedactionDialog(assignmentService, scanStorageService);
-        this.reviewDialog = new ReviewDialog(assignmentService, scanStorageService);
+        this.reviewDialog = new ReviewDialog(assignmentService, scanStorageService, aiGradingService);
         this.bulkImportDialog = new BulkScanImportDialog(bulkImportService);
 
         setSizeFull();
